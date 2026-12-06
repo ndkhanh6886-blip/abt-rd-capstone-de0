@@ -216,6 +216,28 @@ def init_schema(conn: sqlite3.Connection):
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS rd_coauthor_sessions (
+            session_key TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id),
+            gate_number INTEGER NOT NULL,
+            doc_title TEXT NOT NULL,
+            canvas_markdown TEXT NOT NULL DEFAULT '',
+            version_no INTEGER NOT NULL DEFAULT 0,
+            messages_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rd_canvas_versions (
+            version_id TEXT PRIMARY KEY,
+            session_key TEXT NOT NULL,
+            version_no INTEGER NOT NULL,
+            doc_title TEXT NOT NULL,
+            canvas_markdown TEXT NOT NULL,
+            saved_by TEXT NOT NULL,
+            note TEXT,
+            created_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS agent_traces (
             trace_id TEXT PRIMARY KEY,
             ticket_id TEXT,

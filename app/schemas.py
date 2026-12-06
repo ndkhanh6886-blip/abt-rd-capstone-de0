@@ -139,3 +139,22 @@ class PrimerCheckRequest(BaseModel):
     target_description: str = Field(default="Mục tiêu khuếch đại PCR/qPCR", max_length=300)
 
 
+class CoAuthorChatRequest(BaseModel):
+    user_message: str = Field(..., min_length=2, max_length=6000)
+    doc_title: str = Field(default="", max_length=300)
+    current_canvas_markdown: str = Field(default="", max_length=60000)
+
+
+class SaveCanvasManualRequest(BaseModel):
+    doc_title: str = Field(..., min_length=3, max_length=300)
+    canvas_markdown: str = Field(..., min_length=5, max_length=60000)
+    change_note: str = Field(default="Nghiên cứu viên chỉnh sửa trực tiếp trên bản thảo", max_length=500)
+
+
+class ExportCanvasRequest(BaseModel):
+    export_format: str = Field(..., pattern="^(docx|xlsx)$")
+    doc_title: str = Field(..., min_length=3, max_length=300)
+    canvas_markdown: str = Field(..., min_length=5, max_length=60000)
+
+
+

@@ -1050,3 +1050,516 @@ def generate_gate5_dhf_audit_docx(
     out_path = out_dir / f"DHF-05_Kiem_Toan_Ho_So_Thiet_Ke_{pid}_{ts_tag}.docx"
     doc.save(str(out_path))
     return out_path, body_txt, usage_meta
+
+
+# =============================================================================
+# 7. PHÒNG ĐỒNG SOẠN THẢO & PHẢN BIỆN TÀI LIỆU ĐA VÒNG VỚI CLAUDE API (CO-AUTHORING STUDIO)
+# =============================================================================
+GATE_DOC_DEFAULT_TITLES: Dict[int, str] = {
+    0: "FM-01B — Báo cáo Đánh giá Tính Khả thi, Phân loại IVD & Ước tính BOM",
+    1: "PR-02 — Đề cương Nghiên cứu Chuyên sâu, Phân tích Rủi ro dFMEA & Hệ thống SOP",
+    2: "BM-LAB — Kế hoạch Khảo sát Công thức, Ma trận Thí nghiệm DoE & Biểu mẫu Phòng Lab",
+    3: "VAL-03 — Báo cáo Thẩm định Hiệu năng Phân tích (LoD, %CV, R², Lão hóa) & CAPA",
+    4: "TF-04 — Hồ sơ Chuyển giao Sản xuất 3 Lô Pilot (Master BMR • Tiêu chuẩn COA • Tờ HDSD IFU)",
+    5: "DHF-05 — Báo cáo Kiểm toán Toàn diện Hồ sơ Thiết kế ISO 13485 & Nghiệm thu Lưu hành",
+}
+
+
+def get_default_gate_doc_title(project_id: str, gate_number: int) -> str:
+    base = GATE_DOC_DEFAULT_TITLES.get(int(gate_number), f"Hồ sơ Gate {gate_number}")
+    return f"[{project_id}] {base}"
+
+
+def _apply_canvas_directives(raw_reply: str, current_canvas_markdown: str) -> Tuple[str, str, bool]:
+    m_full = re.search(r"<DOCUMENT_CANVAS>(.*?)(?:</DOCUMENT_CANVAS>|$)", raw_reply, flags=re.DOTALL)
+    m_apps = re.findall(r"<APPEND_CANVAS>(.*?)(?:</APPEND_CANVAS>|$)", raw_reply, flags=re.DOTALL)
+    m_edits = re.findall(r"<EDIT_CANVAS>\s*<FIND>(.*?)</FIND>\s*<REPLACE>(.*?)</REPLACE>\s*(?:</EDIT_CANVAS>|$)", raw_reply, flags=re.DOTALL)
+
+    new_canvas = current_canvas_markdown
+    canvas_updated = False
+
+    if m_full:
+        new_canvas = m_full.group(1).strip()
+        canvas_updated = True
+    else:
+        if m_edits:
+            for f_txt, r_txt in m_edits:
+                if f_txt.strip() and f_txt.strip() in new_canvas:
+                    new_canvas = new_canvas.replace(f_txt.strip(), r_txt.strip(), 1)
+                    canvas_updated = True
+                elif f_txt in new_canvas:
+                    new_canvas = new_canvas.replace(f_txt, r_txt, 1)
+                    canvas_updated = True
+        if m_apps:
+            for app_txt in m_apps:
+                if app_txt.strip():
+                    new_canvas = (new_canvas.rstrip() + "\n\n" + app_txt.strip()).strip()
+                    canvas_updated = True
+
+    chat_only = re.sub(r"<DOCUMENT_CANVAS>.*?(?:</DOCUMENT_CANVAS>|$)", "", raw_reply, flags=re.DOTALL)
+    chat_only = re.sub(r"<APPEND_CANVAS>.*?(?:</APPEND_CANVAS>|$)", "", chat_only, flags=re.DOTALL)
+    chat_only = re.sub(r"<EDIT_CANVAS>.*?(?:</EDIT_CANVAS>|$)", "", chat_only, flags=re.DOTALL).strip()
+    return chat_only, new_canvas, canvas_updated
+
+
+def stream_interactive_coauthor_turn(
+    project: Dict[str, Any],
+    gate_number: int,
+    user_message: str,
+    current_doc_title: str,
+    current_canvas_markdown: str,
+    chat_history: List[Dict[str, Any]],
+    author_name: str,
+):
+    """Stream từng cụm chữ trực tiếp từ Claude API về trình duyệt (không bao giờ bị chờ trắng màn hình hay timeout Cloud)."""
+    llm_mode, model_name = resolve_effective_llm_mode()
+    pid = project["project_id"]
+    bp = STAGE_GATE_BLUEPRINTS.get(int(gate_number), STAGE_GATE_BLUEPRINTS[1])
+    doc_title = (current_doc_title or "").strip() or get_default_gate_doc_title(pid, gate_number)
+
+    if llm_mode != "anthropic":
+        res = run_interactive_coauthor_turn(project, gate_number, user_message, doc_title, current_canvas_markdown, chat_history, author_name)
+        yield res
+        return
+
+    import anthropic
+
+    logs_brief = [
+        {"gate": l["gate_number"], "sop": l["sop_code"], "batch": l["batch_title"], "metrics": l["measured_metrics"]}
+        for l in (project.get("experiment_logs") or [])[:6]
+    ]
+    sys_prompt = (
+        "Bạn là Chuyên gia Đồng Soạn Thảo & Phản Biện Khoa học R&D Y sinh Cấp cao (Principal R&D Co-Author) "
+        "tại Công ty TNHH Giải pháp Y sinh ABT (tuân thủ ISO 13485, CLSI & MIQE).\n"
+        "Bạn đang làm việc trực tiếp cùng nghiên cứu viên trên giao diện Đôi (Trái: Hội thoại trao đổi; Phải: Bản thảo tài liệu sống Editable Canvas).\n\n"
+        "NGUYÊN TẮC TƯƠNG TÁC NHANH & CHÍNH XÁC:\n"
+        "1. PHẦN TRAO ĐỔI CHUYÊN MÔN (viết TRƯỚC thẻ, khoảng 4–8 dòng súc tích): Giải thích cơ sở khoa học/hóa lý của đề xuất/chỉnh sửa, "
+        "chỉ ra đánh đổi kỹ thuật và LUÔN đặt 2–3 câu hỏi gợi mở cụ thể để người dùng chọn hướng tinh chỉnh tiếp.\n"
+        "2. CƠ CHẾ CẬP NHẬT CANVAS TỐC ĐỘ CAO (Tôn trọng tuyệt đối chỉnh sửa tay của người dùng):\n"
+        "   - TRƯỜNG HỢP A (Canvas đang trống hoặc người dùng yêu cầu viết lại toàn bộ): Đặt bản thảo (khoảng 350–900 từ, có bảng Markdown | Cột 1 | Cột 2 |) trong:\n"
+        "     <DOCUMENT_CANVAS>\n...nội dung Markdown...\n</DOCUMENT_CANVAS>\n"
+        "   - TRƯỜNG HỢP B (Canvas ĐÃ CÓ nội dung và người dùng yêu cầu BỔ SUNG thêm mục/bảng mới): KHÔNG chép lại toàn bộ bài! Chỉ xuất phần nối thêm trong:\n"
+        "     <APPEND_CANVAS>\n## Mục / Bảng bổ sung mới...\n</APPEND_CANVAS>\n"
+        "   - TRƯỜNG HỢP C (Canvas ĐÃ CÓ nội dung và người dùng yêu cầu SỬA đoạn/thông số cụ thể): Dùng 1 hoặc nhiều khối tìm-thay:\n"
+        "     <EDIT_CANVAS><FIND>đoạn gốc</FIND><REPLACE>đoạn mới</REPLACE></EDIT_CANVAS>"
+    )
+    api_messages: List[Dict[str, str]] = [
+        {"role": ("user" if m.get("role") == "user" else "assistant"), "content": m.get("content", "")}
+        for m in chat_history[-8:] if m.get("content")
+    ]
+    api_messages.append({
+        "role": "user",
+        "content": (
+            f"--- BỐI CẢNH DỰ ÁN & CỔNG HIỆN TẠI ---\n"
+            f"- Dự án: {pid} — {project['title']} (Mảng: {project['product_line']})\n"
+            f"- Mục tiêu: {project['objective_summary']} | KPIs: {json.dumps(project.get('kpi_targets', []), ensure_ascii=False)}\n"
+            f"- Dữ liệu thực nghiệm gần nhất: {json.dumps(logs_brief, ensure_ascii=False)}\n"
+            f"- Cổng hiện tại: {bp['name']} | Tài liệu: {doc_title}\n\n"
+            f"--- BẢN THẢO HIỆN TẠI TRÊN CANVAS ---\n"
+            f"{current_canvas_markdown.strip() if current_canvas_markdown.strip() else '(Chưa có bản thảo — đang trống)'}\n"
+            f"--- KẾT THÚC BẢN THẢO ---\n\n"
+            f"YÊU CẦU / Ý KIẾN CỦA NGHIÊN CỨU VIÊN ({author_name}):\n{user_message}"
+        ),
+    })
+
+    client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=180.0)
+    buf = ""
+    chunk_counter = 0
+    with client.messages.stream(model=model_name, max_tokens=5000, system=sys_prompt, messages=api_messages) as stream:
+        for text_piece in stream.text_stream:
+            buf += text_piece
+            chunk_counter += 1
+            if chunk_counter % 6 == 0:
+                chat_prev, canvas_prev, is_upd = _apply_canvas_directives(buf, current_canvas_markdown)
+                yield {
+                    "_streaming": True,
+                    "chat_preview": chat_prev,
+                    "canvas_preview": canvas_prev if is_upd else None,
+                }
+        final_msg = stream.get_final_message()
+        in_tok = getattr(final_msg.usage, "input_tokens", 0)
+        out_tok = getattr(final_msg.usage, "output_tokens", 0)
+
+    chat_only, new_canvas, canvas_updated = _apply_canvas_directives(buf.strip(), current_canvas_markdown)
+    if not chat_only:
+        chat_only = "Tôi đã cập nhật trực tiếp nội dung vào khung Bản thảo bên phải theo yêu cầu của bạn!"
+    yield {
+        "_streaming": False,
+        "chat_reply": chat_only,
+        "doc_title": doc_title,
+        "canvas_markdown": new_canvas,
+        "canvas_updated": canvas_updated,
+        "llm_mode": llm_mode,
+        "model_name": model_name,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+    }
+
+
+def run_interactive_coauthor_turn(
+    project: Dict[str, Any],
+    gate_number: int,
+    user_message: str,
+    current_doc_title: str,
+    current_canvas_markdown: str,
+    chat_history: List[Dict[str, Any]],
+    author_name: str,
+) -> Dict[str, Any]:
+    """
+    Thực hiện 1 lượt trao đổi tương tác đa vòng giữa Nghiên cứu viên và Chuyên gia AI Claude:
+    - AI đọc ngữ cảnh dự án, nhật ký thực nghiệm đã tải lên, lịch sử hội thoại và bản thảo hiện tại trên Canvas
+      (bao gồm cả những chỗ nghiên cứu viên vừa tự tay gõ sửa!).
+    - AI phản biện chuyên môn, gợi ý các thông số cần cân nhắc, hỏi ngược những điểm cần làm rõ VÀ cập nhật
+      bản thảo bên trong cặp thẻ <DOCUMENT_CANVAS>...</DOCUMENT_CANVAS> khi cần khởi tạo hoặc chỉnh sửa tài liệu.
+    """
+    llm_mode, model_name = resolve_effective_llm_mode()
+    pid = project["project_id"]
+    bp = STAGE_GATE_BLUEPRINTS.get(int(gate_number), STAGE_GATE_BLUEPRINTS[1])
+    doc_title = (current_doc_title or "").strip() or get_default_gate_doc_title(pid, gate_number)
+
+    logs_brief = [
+        {
+            "gate": l["gate_number"],
+            "sop": l["sop_code"],
+            "batch": l["batch_title"],
+            "metrics": l["measured_metrics"],
+        }
+        for l in (project.get("experiment_logs") or [])[:6]
+    ]
+
+    if llm_mode == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=150.0)
+        sys_prompt = (
+            "Bạn là Chuyên gia Đồng Soạn Thảo & Phản Biện Khoa học R&D Y sinh Cấp cao (Principal R&D Co-Author) "
+            "tại Công ty TNHH Giải pháp Y sinh ABT (tuân thủ ISO 13485, CLSI & MIQE).\n"
+            "Bạn đang làm việc trực tiếp cùng nghiên cứu viên trên giao diện Đôi (Trái: Hội thoại trao đổi; Phải: Bản thảo tài liệu sống Editable Canvas).\n\n"
+            "NGUYÊN TẮC TƯƠNG TÁC NHANH & CHÍNH XÁC:\n"
+            "1. PHẦN TRAO ĐỔI CHUYÊN MÔN (ngoài thẻ, khoảng 4–8 dòng súc tích): Giải thích cơ sở khoa học/hóa lý của đề xuất/chỉnh sửa, "
+            "chỉ ra đánh đổi kỹ thuật và LUÔN đặt 2–3 câu hỏi gợi mở cụ thể để người dùng chọn hướng tinh chỉnh tiếp.\n"
+            "2. CƠ CHẾ CẬP NHẬT CANVAS TỐC ĐỘ CAO (Tôn trọng tuyệt đối chỉnh sửa tay của người dùng):\n"
+            "   - TRƯỜNG HỢP A (Canvas đang trống hoặc người dùng yêu cầu viết lại toàn bộ): Đặt bản thảo (khoảng 350–900 từ, có bảng Markdown | Cột 1 | Cột 2 |) trong:\n"
+            "     <DOCUMENT_CANVAS>\n...nội dung Markdown...\n</DOCUMENT_CANVAS>\n"
+            "   - TRƯỜNG HỢP B (Canvas ĐÃ CÓ nội dung và người dùng yêu cầu BỔ SUNG thêm mục/bảng mới): KHÔNG chép lại toàn bộ bài dài! Chỉ xuất phần mới cần nối thêm vào cuối trong:\n"
+            "     <APPEND_CANVAS>\n## Mục / Bảng bổ sung mới...\n</APPEND_CANVAS>\n"
+            "   - TRƯỜNG HỢP C (Canvas ĐÃ CÓ nội dung và người dùng yêu cầu SỬA một hoặc vài đoạn/thông số cụ thể): KHÔNG chép lại toàn bộ bài! Dùng 1 hoặc nhiều khối tìm-thay chính xác:\n"
+            "     <EDIT_CANVAS><FIND>đoạn văn bản gốc trong Canvas</FIND><REPLACE>đoạn văn bản mới đã chỉnh sửa</REPLACE></EDIT_CANVAS>\n"
+            "(Lưu ý: Ở Gate 2 thiết kế DoE/BM-LAB, hãy dùng bảng Markdown có cột SAMPLE_ID | GROUP_ID | SAMPLE_ROLE | FAC__... | RESP__... để xuất Excel chuẩn)."
+        )
+
+        api_messages: List[Dict[str, str]] = []
+        for m in chat_history[-8:]:
+            r = "user" if m.get("role") == "user" else "assistant"
+            txt = m.get("content", "")
+            if txt:
+                api_messages.append({"role": r, "content": txt})
+
+        canvas_context = (
+            f"--- BỐI CẢNH DỰ ÁN & CỔNG HIỆN TẠI ---\n"
+            f"- Dự án: {pid} — {project['title']} (Mảng: {project['product_line']})\n"
+            f"- Mục tiêu tổng thể: {project['objective_summary']}\n"
+            f"- KPIs mục tiêu: {json.dumps(project.get('kpi_targets', []), ensure_ascii=False)}\n"
+            f"- Các SOP hiện có: {json.dumps(project.get('sops', []), ensure_ascii=False)}\n"
+            f"- Dữ liệu thực nghiệm gần nhất của dự án: {json.dumps(logs_brief, ensure_ascii=False)}\n"
+            f"- Cổng đang làm việc: {bp['name']} | Hồ sơ bắt buộc: {json.dumps(bp['deliverables'], ensure_ascii=False)}\n"
+            f"- Tiêu đề tài liệu đang soạn: {doc_title}\n\n"
+            f"--- BẢN THẢO HIỆN TẠI TRÊN KHUNG SOẠN THẢO (CANVAS) ---\n"
+            f"{current_canvas_markdown.strip() if current_canvas_markdown.strip() else '(Chưa có bản thảo — đang trống)'}\n"
+            f"--- KẾT THÚC BẢN THẢO HIỆN TẠI ---\n\n"
+            f"YÊU CẦU / Ý KIẾN TRAO ĐỔI MỚI CỦA NGHIÊN CỨU VIÊN ({author_name}):\n{user_message}"
+        )
+        api_messages.append({"role": "user", "content": canvas_context})
+
+        resp = client.messages.create(
+            model=model_name,
+            max_tokens=5000,
+            system=sys_prompt,
+            messages=api_messages,
+        )
+        in_tok = getattr(resp.usage, "input_tokens", 0)
+        out_tok = getattr(resp.usage, "output_tokens", 0)
+        raw_reply = "".join(b.text for b in resp.content if b.type == "text").strip()
+
+        m_full = re.search(r"<DOCUMENT_CANVAS>(.*?)(?:</DOCUMENT_CANVAS>|$)", raw_reply, flags=re.DOTALL)
+        m_apps = re.findall(r"<APPEND_CANVAS>(.*?)(?:</APPEND_CANVAS>|$)", raw_reply, flags=re.DOTALL)
+        m_edits = re.findall(r"<EDIT_CANVAS>\s*<FIND>(.*?)</FIND>\s*<REPLACE>(.*?)</REPLACE>\s*</EDIT_CANVAS>", raw_reply, flags=re.DOTALL)
+
+        new_canvas = current_canvas_markdown
+        canvas_updated = False
+
+        if m_full:
+            new_canvas = m_full.group(1).strip()
+            canvas_updated = True
+        else:
+            if m_edits:
+                for f_txt, r_txt in m_edits:
+                    if f_txt.strip() and f_txt.strip() in new_canvas:
+                        new_canvas = new_canvas.replace(f_txt.strip(), r_txt.strip(), 1)
+                        canvas_updated = True
+                    elif f_txt in new_canvas:
+                        new_canvas = new_canvas.replace(f_txt, r_txt, 1)
+                        canvas_updated = True
+            if m_apps:
+                for app_txt in m_apps:
+                    if app_txt.strip():
+                        new_canvas = (new_canvas.rstrip() + "\n\n" + app_txt.strip()).strip()
+                        canvas_updated = True
+
+        # Loại bỏ toàn bộ các thẻ kỹ thuật khỏi phần hội thoại hiển thị cho người dùng
+        chat_only = re.sub(r"<DOCUMENT_CANVAS>.*?(?:</DOCUMENT_CANVAS>|$)", "", raw_reply, flags=re.DOTALL)
+        chat_only = re.sub(r"<APPEND_CANVAS>.*?(?:</APPEND_CANVAS>|$)", "", chat_only, flags=re.DOTALL)
+        chat_only = re.sub(r"<EDIT_CANVAS>.*?(?:</EDIT_CANVAS>|$)", "", chat_only, flags=re.DOTALL).strip()
+
+        if not chat_only:
+            chat_only = "Tôi đã cập nhật trực tiếp nội dung vào khung Bản thảo bên phải theo yêu cầu của bạn. Bạn hãy xem qua và cho biết nếu muốn điều chỉnh thêm thông số nào nhé!"
+
+        return {
+            "chat_reply": chat_only,
+            "doc_title": doc_title,
+            "canvas_markdown": new_canvas,
+            "canvas_updated": canvas_updated,
+            "llm_mode": llm_mode,
+            "model_name": model_name,
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+        }
+
+    # Chế độ Mock kiểm thử offline (khi không có API key) vẫn phản hồi tương tác và cập nhật Canvas thật
+    if not current_canvas_markdown.strip():
+        new_canvas = (
+            f"# {doc_title}\n\n"
+            f"## 1. Mục tiêu Giai đoạn ({bp['name']})\n"
+            f"- Dự án: **{pid} — {project['title']}**\n"
+            f"- Yêu cầu khởi tạo từ {author_name}: {user_message}\n\n"
+            f"## 2. Bảng Thông số Kỹ thuật & Quy trình Đề xuất\n"
+            f"| Mã Hạng mục | Thông số Khảo sát / Kiểm soát | Ngưỡng Nghiệm thu (KPI) | Ghi chú Thực hiện |\n"
+            f"|---|---|---|---|\n"
+            f"| HM-01 | Thông số nền tảng theo yêu cầu | CV <= 3.0% | Đối chiếu mẫu chuẩn |\n"
+            f"| HM-02 | Chứng âm quy trình (NTC/Blank) | Không nhiễm chéo | Kiểm tra mỗi mẻ chạy |\n"
+        )
+    else:
+        new_canvas = (
+            current_canvas_markdown.rstrip()
+            + f"\n\n## Cập nhật bổ sung theo trao đổi của {author_name}\n"
+            + f"- Nội dung điều chỉnh: {user_message}\n"
+        )
+
+    chat_reply = (
+        f"Tôi đã cập nhật dự thảo cho **Gate {gate_number}** theo yêu cầu của bạn (*\"{user_message[:90]}\"*).\n\n"
+        "**Câu hỏi trao đổi để hoàn thiện thêm ở vòng kế tiếp:**\n"
+        "1. Bạn muốn giữ nguyên dải nồng độ khảo sát hiện tại hay mở rộng thêm mức biên (edge case)?\n"
+        "2. Số lần lặp lại kỹ thuật mỗi nghiệm thức (n=3 hay n=5) có phù hợp với lượng mẫu sẵn có tại phòng Lab không?"
+    )
+    return {
+        "chat_reply": chat_reply,
+        "doc_title": doc_title,
+        "canvas_markdown": new_canvas,
+        "canvas_updated": True,
+        "llm_mode": llm_mode,
+        "model_name": model_name,
+        "input_tokens": 0,
+        "output_tokens": 0,
+    }
+
+
+def _add_formatted_runs(paragraph, text: str):
+    """Hỗ trợ in đậm inline `**...**` khi chuyển Markdown sang Word."""
+    parts = re.split(r"(\*\*.*?\*\*)", text)
+    for part in parts:
+        if part.startswith("**") and part.endswith("**") and len(part) > 4:
+            r = paragraph.add_run(part[2:-2])
+            r.bold = True
+        else:
+            paragraph.add_run(part)
+
+
+def _extract_markdown_tables(md_text: str) -> List[Tuple[str, List[List[str]]]]:
+    """Trích xuất tất cả các bảng Markdown `|...|` kèm tiêu đề gần nhất phía trên."""
+    lines = (md_text or "").splitlines()
+    tables: List[Tuple[str, List[List[str]]]] = []
+    cur_heading = "Bang_Du_Lieu"
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s.startswith("#"):
+            cur_heading = re.sub(r"^#+\s*", "", s).strip()[:28] or cur_heading
+        if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
+            tbl_rows: List[List[str]] = []
+            while i < len(lines):
+                row_s = lines[i].strip()
+                if not (row_s.startswith("|") and row_s.count("|") >= 2):
+                    break
+                cells = [c.strip() for c in row_s.strip("|").split("|")]
+                # Bỏ qua dòng phân cách `|---|---|`
+                if not all(re.match(r"^:?-{2,}:?$", c or "---") for c in cells):
+                    tbl_rows.append(cells)
+                i += 1
+            if len(tbl_rows) >= 2:
+                tables.append((cur_heading, tbl_rows))
+            continue
+        i += 1
+    return tables
+
+
+def export_canvas_to_iso_docx(
+    project: Dict[str, Any],
+    gate_number: int,
+    doc_title: str,
+    canvas_markdown: str,
+    version_no: int,
+    author_name: str,
+    out_dir: Path,
+) -> Path:
+    """Chuyển đổi trực tiếp nội dung Bản thảo đã tinh chỉnh (Markdown + Bảng biểu) sang Word chuẩn ISO 13485."""
+    pid = project["project_id"]
+    doc = docx.Document()
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = "Arial"
+    normal_style.font.size = Pt(10.5)
+
+    # Bảng Quốc hiệu / Header kiểm soát tài liệu ISO 13485
+    hdr_tbl = doc.add_table(rows=2, cols=3)
+    hdr_tbl.style = "Table Grid"
+    hdr_tbl.cell(0, 0).text = "CÔNG TY TNHH GIẢI PHÁP Y SINH ABT\nPHÒNG NGHIÊN CỨU & PHÁT TRIỂN"
+    hdr_tbl.cell(0, 1).text = f"HỒ SƠ THIẾT KẾ STAGE-GATE (GATE {gate_number})\n{doc_title.upper()}"
+    hdr_tbl.cell(0, 2).text = f"Mã dự án: {pid}\nPhiên bản tinh chỉnh: v{version_no}"
+    hdr_tbl.cell(1, 0).text = f"Mảng: {project['product_line']}"
+    hdr_tbl.cell(1, 1).text = f"Người biên soạn/hiệu đính: {author_name}"
+    hdr_tbl.cell(1, 2).text = f"Ngày xuất bản: {dt.date.today().isoformat()}"
+
+    doc.add_paragraph()
+
+    lines = (canvas_markdown or "").splitlines()
+    i = 0
+    while i < len(lines):
+        raw_line = lines[i]
+        s = raw_line.strip()
+        if not s:
+            i += 1
+            continue
+
+        # Dựng bảng Word thật nếu gặp bảng Markdown `|...|`
+        if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
+            tbl_rows: List[List[str]] = []
+            while i < len(lines):
+                rs = lines[i].strip()
+                if not (rs.startswith("|") and rs.count("|") >= 2):
+                    break
+                cells = [c.strip() for c in rs.strip("|").split("|")]
+                if not all(re.match(r"^:?-{2,}:?$", c or "---") for c in cells):
+                    tbl_rows.append(cells)
+                i += 1
+            if tbl_rows:
+                max_cols = max(len(r) for r in tbl_rows)
+                w_tbl = doc.add_table(rows=len(tbl_rows), cols=max_cols)
+                w_tbl.style = "Table Grid"
+                for r_idx, r_vals in enumerate(tbl_rows):
+                    for c_idx in range(max_cols):
+                        val = r_vals[c_idx] if c_idx < len(r_vals) else ""
+                        p = w_tbl.cell(r_idx, c_idx).paragraphs[0]
+                        p.text = ""
+                        if r_idx == 0:
+                            run = p.add_run(re.sub(r"\*\*", "", val))
+                            run.bold = True
+                        else:
+                            _add_formatted_runs(p, val)
+                doc.add_paragraph()
+            continue
+
+        if s.startswith("### "):
+            doc.add_heading(re.sub(r"\*\*", "", s[4:].strip()), level=3)
+        elif s.startswith("## "):
+            doc.add_heading(re.sub(r"\*\*", "", s[3:].strip()), level=2)
+        elif s.startswith("# "):
+            doc.add_heading(re.sub(r"\*\*", "", s[2:].strip()), level=1)
+        elif s.startswith("- ") or s.startswith("* "):
+            p = doc.add_paragraph(style="List Bullet")
+            _add_formatted_runs(p, s[2:].strip())
+        elif re.match(r"^\d+\.\s+", s):
+            p = doc.add_paragraph(style="List Number")
+            _add_formatted_runs(p, re.sub(r"^\d+\.\s+", "", s))
+        else:
+            p = doc.add_paragraph()
+            _add_formatted_runs(p, s)
+        i += 1
+
+    doc.add_paragraph()
+    sig = doc.add_table(rows=2, cols=2)
+    sig.style = "Table Grid"
+    sig.cell(0, 0).text = "NGƯỜI BIÊN SOẠN & HIỆU ĐÍNH (R&D)"
+    sig.cell(0, 1).text = "XEM XÉT & PHÊ DUYỆT CỔNG (TRƯỞNG PHÒNG R&D)"
+    sig.cell(1, 0).text = f"{author_name}\nPhiên bản chốt: v{version_no} ({dt.date.today().isoformat()})"
+    sig.cell(1, 1).text = "Nguyễn Quốc Bảo (NV-ABT-01)\n(Đối chiếu chữ ký băm SHA-256 trên hệ thống)"
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_dir / f"ISO_Gate{gate_number}_{pid}_v{version_no}_{ts_tag}.docx"
+    doc.save(str(out_path))
+    return out_path
+
+
+def export_canvas_to_lab_xlsx(
+    project: Dict[str, Any],
+    gate_number: int,
+    doc_title: str,
+    canvas_markdown: str,
+    version_no: int,
+    author_name: str,
+    out_dir: Path,
+) -> Path:
+    """Trích xuất toàn bộ các Bảng Markdown trong Bản thảo thành các Sheet Excel định dạng chuẩn phòng Lab."""
+    pid = project["project_id"]
+    tables = _extract_markdown_tables(canvas_markdown)
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+
+    title_fill = PatternFill("solid", fgColor="0F2942")
+    hdr_fill = PatternFill("solid", fgColor="DBEAFE")
+    resp_fill = PatternFill("solid", fgColor="DCFCE7")
+    thin = Side(border_style="thin", color="94A3B8")
+    bdr = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    if tables:
+        for idx, (sheet_hint, rows) in enumerate(tables, start=1):
+            clean_sname = re.sub(r"[^A-Za-z0-9_]", "_", sheet_hint)[:24] or f"Bang_{idx}"
+            ws = wb.create_sheet(title=f"{idx}_{clean_sname}"[:31])
+            max_c = max(len(r) for r in rows)
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max_c)
+            ws.cell(1, 1, f"{doc_title} (v{version_no}) — {sheet_hint} | Người lập: {author_name}")
+            ws.cell(1, 1).fill = title_fill
+            ws.cell(1, 1).font = Font(name="Arial", size=10.5, bold=True, color="FFFFFF")
+            ws.row_dimensions[1].height = 24
+
+            for r_i, r_vals in enumerate(rows, start=2):
+                for c_i in range(max_c):
+                    raw_val = re.sub(r"\*\*", "", r_vals[c_i] if c_i < len(r_vals) else "")
+                    # Chuyển sang số thực nếu là số thuần túy để tiện tính toán Excel
+                    cell_val: Any = raw_val
+                    if r_i > 2:
+                        try:
+                            cell_val = float(raw_val) if "." in raw_val else int(raw_val)
+                        except ValueError:
+                            cell_val = raw_val
+                    c = ws.cell(r_i, c_i + 1, cell_val)
+                    c.border = bdr
+                    if r_i == 2:
+                        c.font = Font(name="Arial", size=10, bold=True, color="0F2942")
+                        c.fill = resp_fill if "RESP__" in raw_val.upper() else hdr_fill
+                    else:
+                        c.font = Font(name="Arial", size=10)
+                    col_let = openpyxl.utils.get_column_letter(c_i + 1)
+                    ws.column_dimensions[col_let].width = max(ws.column_dimensions[col_let].width or 14, min(46, len(str(raw_val)) + 5))
+    else:
+        ws = wb.create_sheet(title=f"Gate{gate_number}_{pid}")
+        ws.cell(1, 1, f"{doc_title} (Phiên bản v{version_no})").font = Font(name="Arial", size=11, bold=True)
+        for idx, line in enumerate((canvas_markdown or "").splitlines(), start=3):
+            ws.cell(idx, 1, line)
+        ws.column_dimensions["A"].width = 100
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_dir / f"BM_Excel_Gate{gate_number}_{pid}_v{version_no}_{ts_tag}.xlsx"
+    wb.save(str(out_path))
+    return out_path

@@ -122,6 +122,17 @@
     .img-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 8px; }
     .img-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; background: #fff; }
     .img-card img { width: 100%; height: 170px; object-fit: contain; background: #f8fafc; border-radius: 4px; }
+    .coauthor-grid { display: grid; grid-template-columns: 0.92fr 1.08fr; gap: 14px; margin-top: 12px; }
+    @media (max-width: 1100px) { .coauthor-grid { grid-template-columns: 1fr; } }
+    .chat-pane { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 9px; padding: 11px; display: flex; flex-direction: column; height: 470px; }
+    .chat-log { flex: 1; overflow-y: auto; padding-right: 4px; margin-bottom: 8px; }
+    .chat-bubble { padding: 9px 11px; border-radius: 8px; margin-bottom: 8px; font-size: 12.8px; line-height: 1.48; white-space: pre-wrap; }
+    .chat-user { background: #dbeafe; color: #0f2942; margin-left: 18px; border: 1px solid #93c5fd; }
+    .chat-ai { background: #f8fafc; color: #1e293b; margin-right: 12px; border: 1px solid #e2e8f0; border-left: 4px solid #1d63b8; }
+    .canvas-pane { background: #ffffff; border: 1.5px solid #60a5fa; border-radius: 9px; padding: 11px; display: flex; flex-direction: column; height: 470px; }
+    .canvas-editor { flex: 1; font-family: Consolas, "Courier New", monospace; font-size: 12.6px; line-height: 1.5; resize: none; background: #fcfdff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; margin-bottom: 8px; }
+    .chip-btn { background: #f0f9ff; border: 1px solid #bae6fd; color: #0369a1; border-radius: 999px; padding: 4px 10px; font-size: 11.6px; cursor: pointer; font-weight: 600; }
+    .chip-btn:hover { background: #e0f2fe; border-color: #0284c7; }
     .hidden { display: none; }
   </style>
 </head>
@@ -273,8 +284,54 @@
 
             <!-- Khối Công cụ AI Chuyên biệt Của Từng Gate (Chỉ mở khi viewingGate <= current_gate) -->
             <div id="gsActiveToolsArea">
-              <strong style="color:#0f2942; display:block; margin-bottom:8px; font-size:13.5px;" id="gsToolsHeader">
-                🤖 Công cụ AI & Tác nghiệp Chuyên biệt Của Cổng Này:
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+                <strong style="color:#0f2942; font-size:13.6px;">
+                  💬 Phòng Đồng Soạn Thảo & Phản Biện Đa Vòng Với Chuyên Gia AI Claude (Trao đổi • Tinh chỉnh • Sửa tay • Xuất Word/Excel):
+                </strong>
+                <button class="btn btn-outline" style="padding:4px 10px; font-size:12px;" onclick="document.getElementById('coAuthorStudio').classList.toggle('hidden')">
+                  Ẩn / Hiện Khung Đồng Soạn Thảo
+                </button>
+              </div>
+
+              <!-- STUDIO ĐỒNG SOẠN THẢO TƯƠNG TÁC 2 CỘT (CHAT ĐA VÒNG + EDITABLE DOCUMENT CANVAS) -->
+              <div id="coAuthorStudio">
+                <div id="caQuickChips" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;"></div>
+                <div class="coauthor-grid">
+                  <!-- Cột Trái: Hội thoại trao đổi & phản biện nhiều vòng -->
+                  <div class="chat-pane">
+                    <div style="font-weight:700; color:#0f2942; font-size:12.8px; border-bottom:1px solid #f1f5f9; padding-bottom:5px; margin-bottom:7px;">
+                      🗣 Trao đổi & Yêu cầu Điều chỉnh Với Chuyên gia AI (Lưu theo từng Gate)
+                    </div>
+                    <div id="caChatLog" class="chat-log"></div>
+                    <textarea id="caUserInput" rows="3" style="margin-bottom:6px; resize:none;"
+                      placeholder="Nhập yêu cầu khởi tạo, phản biện thông số hoặc bảo AI sửa đoạn bất kỳ (VD: Đổi đệm rửa sang Isopropanol 80%, thêm nghiệm thức n=4, giải thích cơ chế...) — Nhấn Ctrl+Enter để gửi!"
+                      onkeydown="if(event.ctrlKey && event.key==='Enter'){ sendCoAuthorChat(); }"></textarea>
+                    <button class="btn btn-primary" id="btnSendCoAuthor" onclick="sendCoAuthorChat()">📨 Gửi Trao đổi & Cập nhật Bản thảo (Ctrl + Enter)</button>
+                  </div>
+
+                  <!-- Cột Phải: Khung Bản thảo Sống chỉnh sửa tay trực tiếp + Quản lý phiên bản + Xuất file -->
+                  <div class="canvas-pane">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+                      <input id="caDocTitle" style="margin-bottom:0; font-weight:700; color:#0f2942; padding:5px 8px;" placeholder="Tiêu đề tài liệu..." />
+                      <select id="caVersionSelect" onchange="restoreCanvasVersion()" style="width:175px; margin-bottom:0; padding:5px 6px; font-size:12px;">
+                        <option value="">Chưa có phiên bản</option>
+                      </select>
+                    </div>
+                    <textarea id="caCanvasEditor" class="canvas-editor"
+                      placeholder="Nội dung bản thảo tài liệu / bảng biểu Markdown sẽ xuất hiện tại đây. Bạn có thể tự tay gõ chỉnh sửa bất kỳ con số, câu chữ, bảng biểu nào ngay trong ô này trước khi nhờ AI rà soát tiếp hoặc bấm Xuất Word / Excel!"></textarea>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:space-between;">
+                      <button class="btn btn-outline" onclick="saveManualCanvas()">💾 Lưu Sửa Tay (Tạo v+1)</button>
+                      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button class="btn btn-primary" onclick="exportRefinedCanvas('docx')">📄 Chốt & Xuất Word ISO (.docx)</button>
+                        <button class="btn btn-teal" onclick="exportRefinedCanvas('xlsx')">📊 Chốt & Xuất Bảng Excel (.xlsx)</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <strong style="color:#0f2942; display:block; margin:12px 0 7px; font-size:13.2px;" id="gsToolsHeader">
+                ⚡ Tác vụ Tải Dữ liệu Thực nghiệm, Thiết bị & Mở Khóa Cổng Của Giai Đoạn Này:
               </strong>
               <div id="gsButtonsBar" style="display:flex; gap:7px; flex-wrap:wrap;"></div>
 
@@ -577,6 +634,39 @@
   let stageGateBlueprints = {};
   let viewingGate = null;
   let showAllGatesMode = false;
+  let currentCoAuthorSession = null;
+
+  const GATE_COAUTHOR_CHIPS = {
+    0: [
+      "Hãy phác thảo Báo cáo Đánh giá Tính Khả thi Gate 0 (FM-01B), phân loại rủi ro IVD & đặt câu hỏi về nguồn nguyên liệu/giá thành cho tôi.",
+      "Hãy bổ sung bảng ước tính cấu trúc chi phí nguyên liệu (BOM) trên mỗi test và phân tích lợi thế cạnh tranh so với kit nhập ngoại.",
+      "Hãy phản biện 3 rủi ro lớn nhất có thể làm dự án thất bại và đề xuất tiêu chí Go/No-Go để trình mở Gate 1."
+    ],
+    1: [
+      "Hãy phác thảo Đề cương PR-02 chuyên sâu (cơ sở lý thuyết hóa lý, bảng dFMEA & khung SOP) và hỏi tôi các thông số mẫu bệnh phẩm cần chốt.",
+      "Hãy điều chỉnh hệ đệm Lysis/Wash trong SOP sang phương án giảm tối đa ức chế qPCR và tăng chi tiết các bước thao tác định lượng.",
+      "Tôi vừa sửa tay một số thông số trong bản thảo bên phải, hãy kiểm tra tính hợp lý hóa sinh và đồng bộ lại tiêu chí nghiệm thu các SOP."
+    ],
+    2: [
+      "Hãy thiết kế Bảng Ma trận Thí nghiệm DoE (có cột SAMPLE_ID, GROUP_ID, SAMPLE_ROLE, FAC__..., RESP__...) để khảo sát tối ưu công thức Gate 2.",
+      "Hãy tăng số lần lặp mỗi nghiệm thức lên n=3, bổ sung nhóm Chứng dương chuẩn tham chiếu và Chứng âm quy trình vào bảng DoE.",
+      "Hãy lập bảng công thức pha chế chi tiết (nồng độ gốc, thể tích hút cho 100 phản ứng) cho các nghiệm thức khảo sát."
+    ],
+    3: [
+      "Dựa trên nhật ký số liệu thực nghiệm của dự án, hãy soạn dự thảo Báo cáo Thẩm định Hiệu năng Gate 3 (LoD, %CV, Tuyến tính, Đối đầu) & hỏi thêm các điểm cần làm rõ.",
+      "Hãy bổ sung mục phân tích nguyên nhân gốc rễ (Root-Cause) cho sự biến thiên giữa các mẫu nền phức tạp và đề xuất biện pháp kiểm soát.",
+      "Hãy thiết lập kế hoạch & bảng theo dõi độ ổn định lão hóa tăng tốc tại 37°C (0, 7, 14, 21 ngày) theo chuẩn CLSI EP25."
+    ],
+    4: [
+      "Hãy soạn dự thảo Hồ sơ Chuyển giao Sản xuất 3 Lô Pilot (Master BMR, điểm kiểm soát bán thành phẩm IPC & bảng tiêu chuẩn xuất xưởng COA).",
+      "Hãy bổ sung bảng tiêu chuẩn chấp nhận độ đồng nhất liên lô cho 3 lô Pilot (LOT-P01, P02, P03) và quy trình lấy mẫu QC lưu kho.",
+      "Hãy soạn dự thảo chi tiết Tờ Hướng dẫn Sử dụng (IFU) gồm quy trình từng bước, cảnh báo sai số tiền phân tích và phiên giải kết quả."
+    ],
+    5: [
+      "Hãy thực hiện rà soát Hồ sơ Lịch sử Thiết kế (DHF Audit Gate 0→4 theo ISO 13485 Mục 7.3) và lập bảng Ma trận Truy xuất Thiết kế.",
+      "Hãy kiểm tra xem còn thiếu bằng chứng thẩm định hoặc chữ ký kiểm soát nào cần bổ sung trước khi ban hành thương mại không."
+    ]
+  };
 
   const STATE_LABELS_VI = {
     "NEW": "Mới tạo (NEW)",
@@ -850,6 +940,12 @@
     }
     document.getElementById("gsButtonsBar").innerHTML = gateButtonsHtml;
 
+    // Tải phiên Đồng Soạn Thảo Đa Vòng của đúng Gate đang mở (nếu cổng không bị khóa)
+    if (viewingGate <= curG) {
+      renderCoAuthorChips(viewingGate);
+      loadGateCoAuthorSession(p.project_id, viewingGate);
+    }
+
     document.getElementById("gateSummaryInput").value =
       `Đã hoàn thành đầy đủ hồ sơ bắt buộc và chỉ tiêu nghiệm thu của Gate ${curG} cho dự án ${p.project_id}, kính trình Trưởng phòng R&D phê duyệt mở khóa sang Gate ${nextG}.`;
 
@@ -1063,6 +1159,203 @@
       document.getElementById("wb-gate").classList.add("hidden");
       showAlert(res.message);
       await openTicket(res.ticket.ticket_id);
+    } catch (e) {
+      showAlert(e.message, true);
+    }
+  }
+
+  function renderCoAuthorChips(gateIdx) {
+    const chips = GATE_COAUTHOR_CHIPS[gateIdx] || GATE_COAUTHOR_CHIPS[1];
+    document.getElementById("caQuickChips").innerHTML = chips.map((txt, idx) =>
+      `<button class="chip-btn" onclick="useCoAuthorChip(${gateIdx}, ${idx})">💡 Gợi ý ${idx + 1}: ${escapeHtml(txt.slice(0, 68))}...</button>`
+    ).join("");
+  }
+
+  function useCoAuthorChip(gateIdx, chipIdx) {
+    const chips = GATE_COAUTHOR_CHIPS[gateIdx] || GATE_COAUTHOR_CHIPS[1];
+    const inp = document.getElementById("caUserInput");
+    inp.value = chips[chipIdx] || "";
+    inp.focus();
+  }
+
+  async function loadGateCoAuthorSession(pid, gateNo) {
+    try {
+      const s = await apiFetch(`/api/projects/${pid}/gates/${gateNo}/coauthor`);
+      currentCoAuthorSession = s;
+      renderCoAuthorSessionUI(s);
+    } catch (e) {
+      console.warn("CoAuthor load error:", e);
+    }
+  }
+
+  function renderCoAuthorSessionUI(s) {
+    document.getElementById("caDocTitle").value = s.doc_title || "";
+    document.getElementById("caCanvasEditor").value = s.canvas_markdown || "";
+
+    const verSel = document.getElementById("caVersionSelect");
+    if (s.versions && s.versions.length) {
+      verSel.innerHTML = s.versions.map(v =>
+        `<option value="${v.version_no}" ${v.version_no === s.version_no ? 'selected' : ''}>Phiên bản v${v.version_no} (${escapeHtml(v.saved_by)})</option>`
+      ).join("");
+    } else {
+      verSel.innerHTML = `<option value="0">Chưa có bản lưu (v0)</option>`;
+    }
+
+    const logEl = document.getElementById("caChatLog");
+    if (!s.messages || !s.messages.length) {
+      logEl.innerHTML = `
+        <div class="chat-bubble chat-ai">
+          <strong>🤖 Chuyên gia Đồng Soạn Thảo AI (Gate ${s.gate_number}):</strong><br/>
+          Xin chào! Đây là không gian làm việc tương tác hai chiều cho <b>Gate ${s.gate_number}</b> của dự án <b>${s.project_id}</b>.<br/>
+          • Bạn có thể bấm một <b>Gợi ý</b> phía trên hoặc gõ yêu cầu cụ thể bên dưới để tôi phác thảo tài liệu và đặt câu hỏi trao đổi cùng bạn.<br/>
+          • Bạn có thể <b>yêu cầu tôi sửa đi sửa lại bao nhiêu vòng tùy ý</b>, hoặc <b>tự tay gõ chỉnh sửa trực tiếp vào ô Bản thảo bên phải</b> trước khi bấm Xuất File Word (.docx) / Excel (.xlsx)!
+        </div>`;
+    } else {
+      logEl.innerHTML = s.messages.map(m => {
+        const isUser = m.role === "user";
+        const vTag = (!isUser && m.canvas_updated) ? ` <span class="st-badge st-EXECUTED">Đã cập nhật Bản thảo → v${m.version_after}</span>` : "";
+        return `
+          <div class="chat-bubble ${isUser ? 'chat-user' : 'chat-ai'}">
+            <div style="font-size:11.5px; color:#475569; margin-bottom:3px;">
+              <strong>${isUser ? '🧑‍🔬 ' + escapeHtml(m.author || 'Nghiên cứu viên') : '🤖 ' + escapeHtml(m.author || 'Chuyên gia AI')}</strong>${vTag}
+            </div>
+            <div>${escapeHtml(m.content)}</div>
+          </div>`;
+      }).join("");
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  function restoreCanvasVersion() {
+    if (!currentCoAuthorSession || !currentCoAuthorSession.versions) return;
+    const chosen = parseInt(document.getElementById("caVersionSelect").value, 10);
+    const found = currentCoAuthorSession.versions.find(v => v.version_no === chosen);
+    if (found) {
+      document.getElementById("caDocTitle").value = found.doc_title;
+      document.getElementById("caCanvasEditor").value = found.canvas_markdown;
+      showAlert(`Đã nạp lại nội dung Phiên bản v${found.version_no} lên khung soạn thảo (${found.note || ''}).`);
+    }
+  }
+
+  async function sendCoAuthorChat() {
+    if (!selectedProject) return;
+    const inp = document.getElementById("caUserInput");
+    const user_message = inp.value.trim();
+    if (!user_message) return showAlert("Vui lòng nhập nội dung trao đổi hoặc yêu cầu chỉnh sửa cho AI.", true);
+
+    const doc_title = document.getElementById("caDocTitle").value.trim();
+    const current_canvas_markdown = document.getElementById("caCanvasEditor").value;
+    const btn = document.getElementById("btnSendCoAuthor");
+    btn.disabled = true;
+    btn.textContent = "⏳ Chuyên gia AI đang phản hồi trực tiếp...";
+
+    // Hiển thị ngay bong bóng câu hỏi của người dùng + bong bóng chờ stream trực tiếp của AI!
+    const logEl = document.getElementById("caChatLog");
+    const liveStreamId = "liveAiStream_" + Date.now();
+    logEl.insertAdjacentHTML("beforeend", `
+      <div class="chat-bubble chat-user">
+        <div style="font-size:11.5px; color:#475569; margin-bottom:3px;"><strong>🧑‍🔬 ${escapeHtml(currentUser ? currentUser.full_name : "Nghiên cứu viên")}</strong></div>
+        <div>${escapeHtml(user_message)}</div>
+      </div>
+      <div class="chat-bubble chat-ai">
+        <div style="font-size:11.5px; color:#475569; margin-bottom:3px;"><strong>🤖 Chuyên gia AI Claude (Đang gõ trực tiếp...)</strong></div>
+        <div id="${liveStreamId}"><em>Đang đọc bản thảo & phân tích...</em></div>
+      </div>
+    `);
+    logEl.scrollTop = logEl.scrollHeight;
+    inp.value = "";
+
+    try {
+      const res = await fetch(`/api/projects/${selectedProject.project_id}/gates/${viewingGate}/coauthor/chat-stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer " + authToken
+        },
+        body: JSON.stringify({ user_message, doc_title, current_canvas_markdown })
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || `HTTP ${res.status}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      const liveDiv = document.getElementById(liveStreamId);
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() || "";
+        for (const block of parts) {
+          if (!block.startsWith("data: ")) continue;
+          const evt = JSON.parse(block.slice(6));
+          if (evt.type === "delta") {
+            if (liveDiv && evt.chat) {
+              liveDiv.textContent = evt.chat;
+              logEl.scrollTop = logEl.scrollHeight;
+            }
+            if (evt.canvas) {
+              const ed = document.getElementById("caCanvasEditor");
+              ed.value = evt.canvas;
+              ed.scrollTop = ed.scrollHeight;
+            }
+          } else if (evt.type === "done") {
+            currentCoAuthorSession = evt.session;
+            renderCoAuthorSessionUI(evt.session);
+            showAlert(`Đã hoàn tất trao đổi & lưu Phiên bản v${evt.session.version_no}!`);
+          } else if (evt.type === "error") {
+            throw new Error(evt.detail);
+          }
+        }
+      }
+    } catch (e) {
+      inp.value = user_message;
+      showAlert(e.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "📨 Gửi Trao đổi & Cập nhật Bản thảo (Ctrl + Enter)";
+    }
+  }
+
+  async function saveManualCanvas() {
+    if (!selectedProject) return;
+    const doc_title = document.getElementById("caDocTitle").value.trim();
+    const canvas_markdown = document.getElementById("caCanvasEditor").value;
+    if (!canvas_markdown.trim()) return showAlert("Khung bản thảo đang trống, chưa có nội dung để lưu.", true);
+    try {
+      const res = await apiFetch(`/api/projects/${selectedProject.project_id}/gates/${viewingGate}/coauthor/canvas`, {
+        method: "PUT",
+        body: JSON.stringify({ doc_title, canvas_markdown, change_note: "Nghiên cứu viên chỉnh sửa tay trực tiếp trên Canvas" })
+      });
+      currentCoAuthorSession = res.session;
+      renderCoAuthorSessionUI(res.session);
+      showAlert(res.message);
+    } catch (e) {
+      showAlert(e.message, true);
+    }
+  }
+
+  async function exportRefinedCanvas(fmt) {
+    if (!selectedProject) return;
+    const doc_title = document.getElementById("caDocTitle").value.trim() || `Ho_So_Gate_${viewingGate}`;
+    const canvas_markdown = document.getElementById("caCanvasEditor").value;
+    if (!canvas_markdown.trim()) {
+      return showAlert("Khung Bản thảo đang trống! Hãy trao đổi với AI ở cột trái hoặc gõ nội dung trước khi xuất file.", true);
+    }
+    try {
+      showAlert(`Đang kết xuất bản thảo hiện tại ra tệp .${fmt.toUpperCase()} chuẩn ISO 13485...`);
+      const res = await apiFetch(`/api/projects/${selectedProject.project_id}/gates/${viewingGate}/coauthor/export`, {
+        method: "POST",
+        body: JSON.stringify({ export_format: fmt, doc_title, canvas_markdown })
+      });
+      showAlert(res.message);
+      selectedProject = res.project;
+      renderSelectedProject(selectedProject);
+      window.open(res.download_url, "_blank");
     } catch (e) {
       showAlert(e.message, true);
     }

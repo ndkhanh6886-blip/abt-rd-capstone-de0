@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agent_engine import ABTRDAgentEngine, log_agent_trace, resolve_effective_llm_mode
@@ -24,13 +24,18 @@ from app.rd_research_copilot import (
     analyze_lab_data_and_image,
     analyze_pcr_primers,
     create_fm01_template_bytes,
+    export_canvas_to_iso_docx,
+    export_canvas_to_lab_xlsx,
     generate_deep_protocol_pr02,
     generate_doe_worksheet_xlsx,
     generate_gate0_feasibility_docx,
     generate_gate4_pilot_transfer_docx,
     generate_gate5_dhf_audit_docx,
     get_artifacts_root,
+    get_default_gate_doc_title,
     parse_uploaded_fm01_xlsx,
+    run_interactive_coauthor_turn,
+    stream_interactive_coauthor_turn,
 )
 from app.db import (
     ROOT_DIR,
@@ -46,15 +51,18 @@ from app.db import (
 )
 from app.schemas import (
     ApprovalDecisionRequest,
+    CoAuthorChatRequest,
     CreateExperimentLogRequest,
     CreateRDProjectRequest,
     CreateTicketRequest,
     ExecuteTicketRequest,
+    ExportCanvasRequest,
     GenerateDoeWorksheetRequest,
     GenerateProtocolRequest,
     LoginRequest,
     PrimerCheckRequest,
     RequestGateAdvanceRequest,
+    SaveCanvasManualRequest,
     SupplementTicketRequest,
     UpdatePayloadRequest,
 )
@@ -1216,6 +1224,348 @@ def create_app() -> FastAPI:
             "download_url": f"/api/artifacts/{out_path.name}",
             "filename": out_path.name,
             "preview_markdown": body_txt,
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    # -------------------------------------------------------------------------
+    # INTERACTIVE MULTI-TURN AI CO-AUTHORING STUDIO & LIVE EDITABLE CANVAS (PER GATE)
+    # -------------------------------------------------------------------------
+    def _load_coauthor_state(conn: sqlite3.Connection, pid: str, gate_no: int) -> Dict[str, Any]:
+        s_key = f"{pid}::GATE_{gate_no}"
+        row = conn.execute("SELECT * FROM rd_coauthor_sessions WHERE session_key = ?", (s_key,)).fetchone()
+        vers = conn.execute(
+            "SELECT version_no, doc_title, canvas_markdown, saved_by, note, created_at FROM rd_canvas_versions WHERE session_key = ? ORDER BY version_no DESC LIMIT 20",
+            (s_key,),
+        ).fetchall()
+        if not row:
+            return {
+                "session_key": s_key,
+                "project_id": pid,
+                "gate_number": gate_no,
+                "doc_title": get_default_gate_doc_title(pid, gate_no),
+                "canvas_markdown": "",
+                "version_no": 0,
+                "messages": [],
+                "versions": [],
+            }
+        return {
+            "session_key": s_key,
+            "project_id": pid,
+            "gate_number": gate_no,
+            "doc_title": row["doc_title"],
+            "canvas_markdown": row["canvas_markdown"],
+            "version_no": int(row["version_no"]),
+            "messages": json.loads(row["messages_json"] or "[]"),
+            "versions": [dict(v) for v in vers],
+        }
+
+    @app.get("/api/projects/{project_id}/gates/{gate_number}/coauthor")
+    def get_gate_coauthor_session(
+        project_id: str,
+        gate_number: int,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT 1 FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        return _load_coauthor_state(conn, pid, int(gate_number))
+
+    @app.post("/api/projects/{project_id}/gates/{gate_number}/coauthor/chat")
+    def post_gate_coauthor_chat(
+        project_id: str,
+        gate_number: int,
+        req: CoAuthorChatRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        cur_g = int(p_row["current_gate"])
+        if int(gate_number) > cur_g:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cổng Gate {gate_number} đang khóa (dự án hiện ở Gate {cur_g}). Vui lòng hoàn tất và duyệt mở cổng trước!",
+            )
+
+        proj_dict = _serialize_project(conn, p_row, current_user)
+        state = _load_coauthor_state(conn, pid, int(gate_number))
+        active_canvas = req.current_canvas_markdown if req.current_canvas_markdown.strip() else state["canvas_markdown"]
+        active_title = req.doc_title.strip() if req.doc_title.strip() else state["doc_title"]
+
+        turn_out = run_interactive_coauthor_turn(
+            project=proj_dict,
+            gate_number=int(gate_number),
+            user_message=req.user_message.strip(),
+            current_doc_title=active_title,
+            current_canvas_markdown=active_canvas,
+            chat_history=state["messages"],
+            author_name=current_user["full_name"],
+        )
+
+        ts = now_iso()
+        s_key = state["session_key"]
+        new_ver = state["version_no"]
+        final_canvas = turn_out["canvas_markdown"]
+
+        if turn_out["canvas_updated"] and final_canvas.strip():
+            new_ver = state["version_no"] + 1
+            conn.execute(
+                "INSERT INTO rd_canvas_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    f"VER-{uuid.uuid4().hex[:8].upper()}",
+                    s_key,
+                    new_ver,
+                    turn_out["doc_title"],
+                    final_canvas,
+                    current_user["full_name"],
+                    f"AI cập nhật theo yêu cầu: {req.user_message.strip()[:120]}",
+                    ts,
+                ),
+            )
+
+        msgs = list(state["messages"])
+        msgs.append({
+            "role": "user",
+            "author": current_user["full_name"],
+            "content": req.user_message.strip(),
+            "created_at": ts,
+        })
+        msgs.append({
+            "role": "assistant",
+            "author": f"Chuyên gia AI ({turn_out['model_name']})",
+            "content": turn_out["chat_reply"],
+            "canvas_updated": turn_out["canvas_updated"],
+            "version_after": new_ver,
+            "created_at": ts,
+        })
+
+        conn.execute(
+            "INSERT OR REPLACE INTO rd_coauthor_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (s_key, pid, int(gate_number), turn_out["doc_title"], final_canvas, new_ver, json.dumps(msgs, ensure_ascii=False), ts),
+        )
+        conn.commit()
+
+        log_agent_trace(
+            conn, None, current_user["user_id"], f"RD_COAUTHOR_GATE{gate_number}_TURN",
+            f"v{state['version_no']}", f"v{new_ver}",
+            [{"project_id": pid, "gate": gate_number, "canvas_updated": turn_out["canvas_updated"]}],
+            "ISO_13485_INTERACTIVE_DESIGN", None,
+            f"Đồng soạn thảo Gate {gate_number} ({pid}) -> Phiên bản v{new_ver}",
+            turn_out["llm_mode"], turn_out["model_name"], 0.0, turn_out["input_tokens"], turn_out["output_tokens"], 0.0,
+        )
+        return {
+            "message": f"Đã phản hồi trao đổi & cập nhật bản thảo sang phiên bản v{new_ver}!" if turn_out["canvas_updated"] else "Đã gửi phản hồi trao đổi chuyên môn!",
+            "session": _load_coauthor_state(conn, pid, int(gate_number)),
+        }
+
+    @app.post("/api/projects/{project_id}/gates/{gate_number}/coauthor/chat-stream")
+    def post_gate_coauthor_chat_stream(
+        project_id: str,
+        gate_number: int,
+        req: CoAuthorChatRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+    ):
+        pid = project_id.strip().upper()
+        conn_init = get_conn()
+        p_row = conn_init.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            conn_init.close()
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        cur_g = int(p_row["current_gate"])
+        if int(gate_number) > cur_g:
+            conn_init.close()
+            raise HTTPException(status_code=400, detail=f"Cổng Gate {gate_number} đang khóa (dự án đang ở Gate {cur_g})!")
+
+        proj_dict = _serialize_project(conn_init, p_row, current_user)
+        state = _load_coauthor_state(conn_init, pid, int(gate_number))
+        conn_init.close()
+
+        active_canvas = req.current_canvas_markdown if req.current_canvas_markdown.strip() else state["canvas_markdown"]
+        active_title = req.doc_title.strip() if req.doc_title.strip() else state["doc_title"]
+
+        def event_gen():
+            try:
+                for item in stream_interactive_coauthor_turn(
+                    project=proj_dict,
+                    gate_number=int(gate_number),
+                    user_message=req.user_message.strip(),
+                    current_doc_title=active_title,
+                    current_canvas_markdown=active_canvas,
+                    chat_history=state["messages"],
+                    author_name=current_user["full_name"],
+                ):
+                    if item.get("_streaming"):
+                        yield "data: " + json.dumps({"type": "delta", "chat": item["chat_preview"], "canvas": item["canvas_preview"]}, ensure_ascii=False) + "\n\n"
+                    else:
+                        conn_fin = get_conn()
+                        try:
+                            ts = now_iso()
+                            s_key = state["session_key"]
+                            new_ver = state["version_no"]
+                            final_canvas = item["canvas_markdown"]
+                            if item["canvas_updated"] and final_canvas.strip():
+                                new_ver = state["version_no"] + 1
+                                conn_fin.execute(
+                                    "INSERT INTO rd_canvas_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                    (
+                                        f"VER-{uuid.uuid4().hex[:8].upper()}",
+                                        s_key,
+                                        new_ver,
+                                        item["doc_title"],
+                                        final_canvas,
+                                        current_user["full_name"],
+                                        f"AI cập nhật theo yêu cầu: {req.user_message.strip()[:120]}",
+                                        ts,
+                                    ),
+                                )
+                            msgs = list(state["messages"])
+                            msgs.append({"role": "user", "author": current_user["full_name"], "content": req.user_message.strip(), "created_at": ts})
+                            msgs.append({
+                                "role": "assistant",
+                                "author": f"Chuyên gia AI ({item['model_name']})",
+                                "content": item["chat_reply"],
+                                "canvas_updated": item["canvas_updated"],
+                                "version_after": new_ver,
+                                "created_at": ts,
+                            })
+                            conn_fin.execute(
+                                "INSERT OR REPLACE INTO rd_coauthor_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                (s_key, pid, int(gate_number), item["doc_title"], final_canvas, new_ver, json.dumps(msgs, ensure_ascii=False), ts),
+                            )
+                            conn_fin.commit()
+                            saved_session = _load_coauthor_state(conn_fin, pid, int(gate_number))
+                        finally:
+                            conn_fin.close()
+                        yield "data: " + json.dumps({"type": "done", "session": saved_session}, ensure_ascii=False) + "\n\n"
+            except Exception as exc:
+                yield "data: " + json.dumps({"type": "error", "detail": str(exc)}, ensure_ascii=False) + "\n\n"
+
+        return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+    @app.put("/api/projects/{project_id}/gates/{gate_number}/coauthor/canvas")
+    def save_manual_canvas_edit(
+        project_id: str,
+        gate_number: int,
+        req: SaveCanvasManualRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        if int(gate_number) > int(p_row["current_gate"]):
+            raise HTTPException(status_code=400, detail=f"Cổng Gate {gate_number} đang khóa!")
+
+        state = _load_coauthor_state(conn, pid, int(gate_number))
+        s_key = state["session_key"]
+        new_ver = state["version_no"] + 1
+        ts = now_iso()
+
+        conn.execute(
+            "INSERT INTO rd_canvas_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                f"VER-{uuid.uuid4().hex[:8].upper()}",
+                s_key,
+                new_ver,
+                req.doc_title.strip(),
+                req.canvas_markdown,
+                current_user["full_name"],
+                req.change_note.strip(),
+                ts,
+            ),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO rd_coauthor_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (s_key, pid, int(gate_number), req.doc_title.strip(), req.canvas_markdown, new_ver, json.dumps(state["messages"], ensure_ascii=False), ts),
+        )
+        conn.commit()
+        return {
+            "message": f"Đã lưu bản chỉnh sửa tay thành công (Phiên bản v{new_ver})! Ở lượt trao đổi tiếp theo, AI sẽ đọc chính bản v{new_ver} này.",
+            "session": _load_coauthor_state(conn, pid, int(gate_number)),
+        }
+
+    @app.post("/api/projects/{project_id}/gates/{gate_number}/coauthor/export")
+    def export_refined_canvas_file(
+        project_id: str,
+        gate_number: int,
+        req: ExportCanvasRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        import re as _re
+
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        if int(gate_number) > int(p_row["current_gate"]):
+            raise HTTPException(status_code=400, detail=f"Cổng Gate {gate_number} đang khóa!")
+
+        proj_dict = _serialize_project(conn, p_row, current_user)
+        state = _load_coauthor_state(conn, pid, int(gate_number))
+        ver_no = max(1, state["version_no"])
+        ts = now_iso()
+
+        # Lưu luôn nội dung hiện tại trước khi kết xuất để đồng bộ phiên bản
+        s_key = state["session_key"]
+        conn.execute(
+            "INSERT OR REPLACE INTO rd_coauthor_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (s_key, pid, int(gate_number), req.doc_title.strip(), req.canvas_markdown, ver_no, json.dumps(state["messages"], ensure_ascii=False), ts),
+        )
+
+        if req.export_format == "docx":
+            out_path = export_canvas_to_iso_docx(
+                project=proj_dict,
+                gate_number=int(gate_number),
+                doc_title=req.doc_title.strip(),
+                canvas_markdown=req.canvas_markdown,
+                version_no=ver_no,
+                author_name=current_user["full_name"],
+                out_dir=get_artifacts_root(),
+            )
+            art_type = f"COAUTHOR_GATE{gate_number}_DOCX"
+            label = f"[Gate {gate_number} • Bản chốt v{ver_no}] {req.doc_title.strip()}"
+        else:
+            out_path = export_canvas_to_lab_xlsx(
+                project=proj_dict,
+                gate_number=int(gate_number),
+                doc_title=req.doc_title.strip(),
+                canvas_markdown=req.canvas_markdown,
+                version_no=ver_no,
+                author_name=current_user["full_name"],
+                out_dir=get_artifacts_root(),
+            )
+            art_type = f"COAUTHOR_GATE{gate_number}_XLSX"
+            label = f"[Gate {gate_number} • Bảng Excel v{ver_no}] {req.doc_title.strip()}"
+
+        conn.execute(
+            "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (f"ART-{uuid.uuid4().hex[:8].upper()}", pid, int(gate_number), art_type, label, out_path.name, req.canvas_markdown[:1000], current_user["user_id"], ts),
+        )
+
+        # Nếu là Gate 1 và trong bản thảo có định nghĩa các mã `SOP-...`, tự động đồng bộ danh sách SOP của dự án!
+        if int(gate_number) == 1:
+            found_sops = _re.findall(r"(SOP-[A-Z0-9-]+[:\s—-]+[^\n|#]+)", req.canvas_markdown)
+            if found_sops:
+                clean_sops = []
+                for s in found_sops:
+                    s_cl = _re.sub(r"\*\*", "", s).strip()
+                    if s_cl not in clean_sops:
+                        clean_sops.append(s_cl[:140])
+                if clean_sops:
+                    conn.execute("UPDATE rd_projects SET sops_json = ?, updated_at = ? WHERE project_id = ?", (json.dumps(clean_sops[:10], ensure_ascii=False), ts, pid))
+
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã chốt và xuất tệp '{out_path.name}' (Phiên bản v{ver_no}) lưu vào Hồ sơ Gate {gate_number}!",
+            "download_url": f"/api/artifacts/{out_path.name}",
+            "filename": out_path.name,
             "project": _serialize_project(conn, updated, current_user),
         }
 
