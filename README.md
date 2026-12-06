@@ -13,8 +13,11 @@ Hệ thống phần mềm Web + REST API tích hợp **Anthropic Claude Agent (T
 
 ---
 
-## 1. Điểm nhấn Kiến trúc ("Agent biết hành động và biết dừng")
+## 1. Điểm nhấn Kiến trúc: Hợp nhất Quản trị Dự án R&D Stage-Gate & Trợ lý AI Đề 03
 
+- **Trục Trung tâm — Quản lý Dự án Nghiên cứu Mới & Cải tiến Sản phẩm (ECR) theo 6 Cổng Stage-Gate (`Gate 0 -> Gate 5` chuẩn ISO 13485 / ISO 9001):**
+  - Quản lý trực tiếp 6 đề tài thực tế của 4 mảng sản phẩm tại ABT (`RD-2026-001`..`004`, `ECR-2026-001`..`002`), chỉ tiêu đầu ra định lượng (KPIs), danh mục SOP thử nghiệm và nhật ký kết quả thực nghiệm kèm đường dẫn file ảnh trên NAS.
+  - Từ trong từng dự án, nghiên cứu viên bấm **Trình Trưởng phòng Mở khóa Cổng tiếp theo** hoặc **Xin xuất Enzyme / Mượn máy Lab** $\rightarrow$ khi Trưởng phòng ký duyệt và thực thi, **dự án tự động nhảy Cổng (ví dụ từ Gate 1 sang Gate 2)** và cập nhật sổ tiêu hao vật tư của dự án!
 - **3 Nhóm yêu cầu nội bộ thực tế tại phòng Lab R&D**:
   1. `SOFTWARE_LIMS_SUPPORT`: Cài đặt phần mềm đọc dữ liệu thiết bị (`APP-CFX-MAESTRO`, `APP-UNICORN-FPLC`), mở khóa phiên `APP-LIMS-OP`, chặn quyền `APP-LIMS-ADMIN` (`POL-03`).
   2. `EQUIPMENT_REAGENT_ALLOCATION`: Đăng ký mượn thiết bị đo chủ lực (`EQ-QPCR-01`, `EQ-EXTR-01`, `EQ-PROT-01`...) và xuất kho lô Enzyme lõi (`ENZ-TAQ-LOT01`, `ENZ-PK-LOT02`...), chặn thiết bị đang hết hạn hiệu chuẩn `EQ-CENT-02` (`POL-07`) hoặc vượt trần 10 lọ (`POL-06`).

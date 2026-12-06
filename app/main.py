@@ -33,9 +33,12 @@ from app.db import (
 )
 from app.schemas import (
     ApprovalDecisionRequest,
+    CreateExperimentLogRequest,
+    CreateRDProjectRequest,
     CreateTicketRequest,
     ExecuteTicketRequest,
     LoginRequest,
+    RequestGateAdvanceRequest,
     SupplementTicketRequest,
     UpdatePayloadRequest,
 )
@@ -53,8 +56,9 @@ def ensure_db_ready():
         conn = get_conn(db_file)
         init_schema(conn)
         cnt = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        prj_cnt = conn.execute("SELECT COUNT(*) FROM rd_projects").fetchone()[0]
         conn.close()
-        if cnt == 0:
+        if cnt == 0 or prj_cnt == 0:
             seed_all(reset=True, db_path=db_file)
 
 
@@ -128,7 +132,7 @@ def create_app() -> FastAPI:
         llm_mode, model_name = resolve_effective_llm_mode()
         counts = {
             t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-            for t in ("users", "policies", "assets_and_apps", "tickets", "approvals", "agent_traces")
+            for t in ("users", "policies", "assets_and_apps", "rd_projects", "rd_experiment_logs", "tickets", "approvals", "agent_traces")
         }
         demo_users = [
             dict(r)
@@ -672,6 +676,219 @@ def create_app() -> FastAPI:
         else:
             rows = conn.execute("SELECT * FROM agent_traces ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
         return {"traces": [dict(r) for r in rows]}
+
+    # -------------------------------------------------------------------------
+    # R&D PROJECT STAGE-GATE MANAGEMENT (ISO 13485 / ISO 9001 CORE WORKSPACE)
+    # -------------------------------------------------------------------------
+    GATE_NAMES = {
+        0: "Gate 0: Đề xuất Ý tưởng (FM-01)",
+        1: "Gate 1: Đề cương & SOP Khảo sát (PR-02)",
+        2: "Gate 2: Nghiên cứu & Tối ưu Công thức",
+        3: "Gate 3: Thẩm định Hiệu năng (LoD/Độ lặp)",
+        4: "Gate 4: Sản xuất Thử nghiệm Pilot (3 Lô)",
+        5: "Gate 5: Hồ sơ Thương mại hóa & Lưu hành",
+    }
+
+    def _serialize_project(conn: sqlite3.Connection, row: sqlite3.Row, current_user: Dict[str, Any]) -> Dict[str, Any]:
+        p = dict(row)
+        pid = p["project_id"]
+        lead = conn.execute("SELECT full_name, specialty FROM users WHERE user_id = ?", (p["lead_user_id"],)).fetchone()
+        p["lead_name"] = lead["full_name"] if lead else p["lead_user_id"]
+        p["lead_specialty"] = lead["specialty"] if lead else ""
+        p["current_gate_label"] = GATE_NAMES.get(int(p["current_gate"]), f"Gate {p['current_gate']}")
+        p["kpi_targets"] = json.loads(p.get("kpi_targets_json") or "[]")
+        p["sops"] = json.loads(p.get("sops_json") or "[]")
+
+        logs = conn.execute(
+            """SELECT l.*, u.full_name AS author_name
+               FROM rd_experiment_logs l LEFT JOIN users u ON l.author_id = u.user_id
+               WHERE l.project_id = ? ORDER BY l.created_at DESC""",
+            (pid,),
+        ).fetchall()
+        p["experiment_logs"] = [dict(x) for x in logs]
+
+        like_pid = f"%{pid}%"
+        grants = conn.execute(
+            """SELECT g.*, a.name AS asset_name, a.unit
+               FROM user_grants_and_allocations g
+               LEFT JOIN assets_and_apps a ON g.target_id = a.asset_id
+               WHERE g.details LIKE ?
+               ORDER BY g.granted_at DESC""",
+            (like_pid,),
+        ).fetchall()
+        p["allocated_resources"] = [dict(g) for g in grants]
+
+        if current_user["role"] == "REQUESTER":
+            t_rows = conn.execute(
+                "SELECT * FROM tickets WHERE requester_id = ? AND (title LIKE ? OR description LIKE ?) ORDER BY updated_at DESC",
+                (current_user["user_id"], like_pid, like_pid),
+            ).fetchall()
+        else:
+            t_rows = conn.execute(
+                "SELECT * FROM tickets WHERE (title LIKE ? OR description LIKE ?) ORDER BY updated_at DESC",
+                (like_pid, like_pid),
+            ).fetchall()
+        p["linked_tickets"] = [_serialize_ticket(conn, tr) for tr in t_rows]
+        return p
+
+    @app.get("/api/projects")
+    def list_rd_projects(
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        rows = conn.execute("SELECT * FROM rd_projects ORDER BY updated_at DESC, project_id ASC").fetchall()
+        return {
+            "gate_definitions": GATE_NAMES,
+            "projects": [_serialize_project(conn, r, current_user) for r in rows],
+        }
+
+    @app.get("/api/projects/{project_id}")
+    def get_rd_project_detail(
+        project_id: str,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (project_id.strip().upper(),)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {project_id}.")
+        return _serialize_project(conn, row, current_user)
+
+    @app.post("/api/projects")
+    def create_rd_project(
+        req: CreateRDProjectRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        prefix = "ECR-2026-" if req.project_type == "ECR_IMPROVEMENT" else "RD-2026-"
+        rows = conn.execute("SELECT project_id FROM rd_projects WHERE project_id LIKE ?", (f"{prefix}%",)).fetchall()
+        next_idx = len(rows) + 1
+        pid = f"{prefix}{next_idx:03d}"
+        while conn.execute("SELECT 1 FROM rd_projects WHERE project_id = ?", (pid,)).fetchone():
+            next_idx += 1
+            pid = f"{prefix}{next_idx:03d}"
+
+        init_gate = 1 if req.project_type == "ECR_IMPROVEMENT" else 0
+        default_sops = [
+            f"SOP-{pid}-01: Khảo sát thông số cơ sở & độ tương thích vật liệu",
+            f"SOP-{pid}-02: Tối ưu công thức & kiểm tra độ lặp lại nội bộ",
+            f"SOP-{pid}-03: Thẩm định hiệu năng & độ ổn định theo ISO 13485",
+        ]
+        conn.execute(
+            "INSERT INTO rd_projects VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)",
+            (
+                pid,
+                req.title.strip(),
+                req.product_line.strip(),
+                req.project_type,
+                current_user["user_id"],
+                init_gate,
+                req.objective_summary.strip(),
+                json.dumps(req.kpi_targets or ["Đạt chỉ tiêu độ lặp lại CV <= 3%", "Đạt độ ổn định tăng tốc 37°C"], ensure_ascii=False),
+                json.dumps(default_sops, ensure_ascii=False),
+                req.nas_folder_id.strip().upper(),
+                now_iso(),
+            ),
+        )
+        conn.commit()
+        new_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": f"Đã khởi tạo hồ sơ dự án {pid} thành công!", "project": _serialize_project(conn, new_row, current_user)}
+
+    @app.post("/api/projects/{project_id}/logs")
+    def add_project_experiment_log(
+        project_id: str,
+        req: CreateExperimentLogRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+
+        cnt = conn.execute("SELECT COUNT(*) FROM rd_experiment_logs").fetchone()[0] + 1
+        log_id = f"LOG-{cnt:04d}"
+        while conn.execute("SELECT 1 FROM rd_experiment_logs WHERE log_id = ?", (log_id,)).fetchone():
+            cnt += 1
+            log_id = f"LOG-{cnt:04d}"
+
+        ts = now_iso()
+        conn.execute(
+            "INSERT INTO rd_experiment_logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                log_id,
+                pid,
+                current_user["user_id"],
+                int(p_row["current_gate"]),
+                req.sop_code.strip(),
+                req.batch_title.strip(),
+                req.result_summary.strip(),
+                req.measured_metrics.strip(),
+                req.evidence_file_ref.strip(),
+                ts,
+            ),
+        )
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã ghi nhận nhật ký thực nghiệm {log_id} vào dự án {pid}!",
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.post("/api/projects/{project_id}/request-gate-advance")
+    def request_project_gate_advance(
+        project_id: str,
+        req: RequestGateAdvanceRequest,
+        x_llm_mode: Optional[str] = Header(default=None),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        """
+        Kết nối trực tiếp Quản lý Dự án R&D với Luồng Agent Phê duyệt Đề 03:
+        Tạo phiếu yêu cầu Mở khóa Cổng tiếp theo (`GATE-RELEASE-APPROVAL` theo POL-10),
+        nhờ Trợ lý AI Claude thẩm tra sơ bộ hồ sơ thực nghiệm và trình Trưởng phòng R&D (NV-ABT-01) phê duyệt!
+        """
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        cur_g = int(p_row["current_gate"])
+        if cur_g >= 5:
+            raise HTTPException(status_code=400, detail="Dự án đã hoàn tất Gate 5 (Thương mại hóa).")
+
+        next_g = cur_g + 1
+        title = f"[Mở Cổng Dự án {pid}] Trình duyệt chuyển từ Gate {cur_g} sang Gate {next_g}"
+        desc = (
+            f"Đề nghị phê duyệt mở khóa cổng giai đoạn GATE-RELEASE-APPROVAL cho đề tài {pid} ({p_row['title']}) "
+            f"từ Gate {cur_g} sang Gate {next_g}. Kết quả đạt được & chỉ tiêu định lượng: {req.achievement_summary.strip()}"
+        )
+
+        max_row = conn.execute("SELECT ticket_id FROM tickets ORDER BY ticket_id DESC LIMIT 1").fetchone()
+        next_num = int(max_row["ticket_id"].split("-")[1]) + 1 if (max_row and max_row["ticket_id"].startswith("TCK-")) else 1
+        ticket_id = f"TCK-{next_num:04d}"
+        ts = now_iso()
+        fp = normalize_ticket_fingerprint(current_user["user_id"], title, desc)
+
+        conn.execute(
+            """INSERT INTO tickets (
+                ticket_id, requester_id, assigned_support_id, title, description,
+                state, fingerprint_hash, created_at, updated_at
+            ) VALUES (?, ?, 'NV-ABT-03', ?, ?, 'NEW', ?, ?, ?)""",
+            (ticket_id, current_user["user_id"], title, desc, fp, ts, ts),
+        )
+        conn.execute("UPDATE rd_projects SET gate_status = 'WAITING_GATE_APPROVAL', updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+
+        engine = ABTRDAgentEngine(mode_override=x_llm_mode)
+        triage_result = engine.process_ticket_triage(conn=conn, ticket_id=ticket_id, actor_id=current_user["user_id"])
+        t_updated = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        p_updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã gửi hồ sơ trình mở Gate {next_g} cho dự án {pid}! Trợ lý AI đã thẩm tra và chuyển tới bàn Trưởng phòng R&D chờ ký duyệt.",
+            "triage_result": triage_result,
+            "ticket": _serialize_ticket(conn, t_updated),
+            "project": _serialize_project(conn, p_updated, current_user),
+        }
 
     @app.post("/api/admin/reset")
     def reset_demo_database(current_user: Dict[str, Any] = Depends(get_current_user)):

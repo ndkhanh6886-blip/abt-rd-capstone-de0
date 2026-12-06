@@ -176,6 +176,34 @@ def init_schema(conn: sqlite3.Connection):
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS rd_projects (
+            project_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            product_line TEXT NOT NULL,
+            project_type TEXT NOT NULL,
+            lead_user_id TEXT NOT NULL REFERENCES users(user_id),
+            current_gate INTEGER NOT NULL DEFAULT 1,
+            gate_status TEXT NOT NULL DEFAULT 'ACTIVE',
+            objective_summary TEXT NOT NULL,
+            kpi_targets_json TEXT NOT NULL DEFAULT '[]',
+            sops_json TEXT NOT NULL DEFAULT '[]',
+            nas_folder_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rd_experiment_logs (
+            log_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id),
+            author_id TEXT NOT NULL REFERENCES users(user_id),
+            gate_number INTEGER NOT NULL,
+            sop_code TEXT NOT NULL,
+            batch_title TEXT NOT NULL,
+            result_summary TEXT NOT NULL,
+            measured_metrics TEXT NOT NULL,
+            evidence_file_ref TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS agent_traces (
             trace_id TEXT PRIMARY KEY,
             ticket_id TEXT,

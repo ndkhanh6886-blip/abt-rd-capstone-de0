@@ -93,8 +93,172 @@ def seed_all(reset: bool = True, db_path: Path = None):
         ("NAS-PRJ-IVD-EXTR", "Thư mục Dự án Kit Tách chiết Hạt từ IVD (RD-2026-001)", "NAS_ACCESS", 10, "quyền", 1, "NV-ABT-03", "Cấp quyền nộp số liệu Gate 3 trên ổ NAS"),
         ("NAS-PRJ-QPCR-VET", "Thư mục Dự án Kit qPCR Thú y & Thủy sản", "NAS_ACCESS", 10, "quyền", 1, "NV-ABT-03", "Cấp quyền phối hợp dự án nhóm Phân tử"),
         ("NAS-PRJ-ENZ-SECRET", "Kho Công thức Gốc Bảo mật Mảng Protein/Enzyme", "NAS_SECRET", 1, "quyền", 1, "NV-ABT-05", "Hạn chế nghiêm ngặt theo POL-09"),
+        ("GATE-RELEASE-APPROVAL", "Phê duyệt Mở Khóa Cổng Giai đoạn Dự án R&D (Stage-Gate Review)", "STAGE_GATE", 999, "cổng", 1, "NV-ABT-03", "Trình Trưởng phòng R&D phê duyệt mở khóa chuyển cổng Gate 0->1->2->3->4->5 theo POL-10"),
     ]
     conn.executemany("INSERT OR REPLACE INTO assets_and_apps VALUES (?, ?, ?, ?, ?, ?, ?, ?)", assets)
+
+    rd_projects = [
+        (
+            "RD-2026-001",
+            "Nghiên cứu & Tối ưu Kit Tách chiết DNA/RNA Hạt từ Tự động Đa Nền Mẫu",
+            "Kit Tách chiết Hạt từ",
+            "NEW_RD",
+            "NV-ABT-03",
+            1,
+            "ACTIVE",
+            "Xây dựng hệ đệm Lysis Guanidine/Surfactant và quy trình rửa loại ức chế qPCR tương thích máy tách chiết tự động 32/48 giếng (đĩa 96 deep-well & thanh tube-strip lẻ).",
+            json.dumps([
+                "Hiệu suất thu hồi nucleic acid >= 85% so với kit tham chiếu",
+                "Độ tinh sạch A260/A280 đạt 1.80 – 2.00; A260/A230 >= 1.70",
+                "Tồn dư hạt từ sau rửa giải OD600 < 0.015",
+                "Độ lệch chuẩn lặp lại liên lô ΔCt <= 0.5 chu kỳ",
+            ], ensure_ascii=False),
+            json.dumps([
+                "SOP-EXTR-01: Khảo sát & sàng lọc 4 dòng hạt từ Silanol/Carboxyl",
+                "SOP-EXTR-02: Tối ưu ma trận đệm Lysis & Binding (DoE)",
+                "SOP-EXTR-03: Đánh giá rửa trôi chất ức chế & tồn dư ethanol/hạt từ (OD600)",
+                "SOP-EXTR-04: Thẩm định độ nhạy giới hạn phát hiện (LoD) & độ lặp lại",
+                "SOP-EXTR-05: Đánh giá độ ổn định tăng tốc 37°C & vận chuyển",
+            ], ensure_ascii=False),
+            "NAS-PRJ-IVD-EXTR",
+            "2026-12-05T09:30:00+07:00",
+        ),
+        (
+            "RD-2026-002",
+            "Phát triển Kit Multiplex RT-qPCR 4 Kênh Màu Kèm Chứng Nội Nội Sinh",
+            "Kit Chẩn đoán Phân tử PCR/qPCR",
+            "NEW_RD",
+            "NV-ABT-06",
+            2,
+            "ACTIVE",
+            "Tối ưu nồng độ mồi/đầu dò đa kênh (FAM/HEX/ROX/Cy5) và chất bảo vệ đông khô/lỏng bền nhiệt cho phản ứng One-Step RT-qPCR.",
+            json.dumps([
+                "Hiệu suất khuếch đại PCR từng kênh đạt 90% – 110% (R² >= 0.99)",
+                "Không giao thoa tín hiệu chéo giữa 4 kênh huỳnh quang",
+                "Chứng nội IC ổn định Ct = 26 – 30 trên nền mẫu thực địa",
+            ], ensure_ascii=False),
+            json.dumps([
+                "SOP-QPCR-01: Thiết kế in-silico & kiểm tra nhị trùng mồi/probe",
+                "SOP-QPCR-02: Khảo sát nhiệt độ gắn mồi (Gradient Annealing) & tỉ lệ Mg2+",
+                "SOP-QPCR-03: Thẩm định độ đặc hiệu phân tích & LoD 95% (Probit)",
+            ], ensure_ascii=False),
+            "NAS-PRJ-QPCR-VET",
+            "2026-12-04T15:10:00+07:00",
+        ),
+        (
+            "RD-2026-003",
+            "Tinh sạch & Ổn định Chế phẩm Proteinase K Lỏng Bền Nhiệt Độ Phòng (20 mg/mL)",
+            "Protein & Enzyme Tái tổ hợp",
+            "NEW_RD",
+            "NV-ABT-05",
+            3,
+            "ACTIVE",
+            "Tối ưu quy trình sắc ký FPLC và hệ đệm ổn định Ca2+/Polyol chống tự phân cắt (autolysis) giúp lưu trữ ở 2–25°C trong 18 tháng.",
+            json.dumps([
+                "Độ tinh khiết trên SDS-PAGE >= 95%",
+                "Hoạt lực đặc hiệu >= 30 U/mg (cơ chất Hemoglobin/Casein)",
+                "Giữ >= 90% hoạt lực sau 14 ngày ủ tăng tốc tại 37°C",
+            ], ensure_ascii=False),
+            json.dumps([
+                "SOP-PROT-01: Tinh sạch sắc ký cột trao đổi ion trên hệ thống FPLC",
+                "SOP-PROT-02: Đo hoạt lực protease & kiểm tra tạp nhiễm Nuclease",
+                "SOP-PROT-03: Thử nghiệm lão hóa cấp tốc 37°C / 45°C",
+            ], ensure_ascii=False),
+            "NAS-PRJ-IVD-EXTR",
+            "2026-12-03T11:20:00+07:00",
+        ),
+        (
+            "RD-2026-004",
+            "Phát triển Hóa chất Xét nghiệm Sinh hóa Động học Đo Quang UV-Vis 2 Thuốc thử (R1/R2)",
+            "Kit Sinh hóa",
+            "NEW_RD",
+            "NV-ABT-04",
+            2,
+            "ACTIVE",
+            "Phối chế hệ thuốc thử lỏng hai thành phần R1/R2 có khoảng tuyến tính rộng và chống nhiễu Bilirubin/Lipemia/Hemolysis.",
+            json.dumps([
+                "Độ tuyến tính r >= 0.995 trên toàn dải đo lâm sàng",
+                "Độ chụm trong ngày CV <= 2.0%, giữa các ngày CV <= 3.5%",
+                "Độ lệch so với hóa chất chuẩn đối chiếu <= ±5%",
+            ], ensure_ascii=False),
+            json.dumps([
+                "SOP-BIO-01: Khảo sát pH đệm & động học phản ứng bậc không",
+                "SOP-BIO-02: Đánh giá độ tuyến tính & giới hạn định lượng LoQ",
+                "SOP-BIO-03: Khảo sát các chất gây nhiễu nội sinh (CLSI EP07)",
+            ], ensure_ascii=False),
+            "NAS-PRJ-IVD-EXTR",
+            "2026-12-02T16:00:00+07:00",
+        ),
+        (
+            "ECR-2026-001",
+            "[Cải tiến ECR] Nâng cấp Đệm Rửa Wash Buffer 2 Giảm Thời gian Làm khô Ethanol Trên Máy Tự động",
+            "Kit Tách chiết Hạt từ",
+            "ECR_IMPROVEMENT",
+            "NV-ABT-07",
+            3,
+            "ACTIVE",
+            "Cải tiến sản phẩm đang lưu hành (ECR): Điều chỉnh hệ dung môi đệm rửa số 2 giúp rút ngắn thời gian sấy khô hạt từ từ 8 phút xuống 3 phút mà không gây ức chế phản ứng qPCR.",
+            json.dumps([
+                "Rút ngắn tổng thời gian chạy máy từ 32 phút xuống <= 24 phút",
+                "Chênh lệch giá trị Ct so với phiên bản hiện hành |ΔCt| <= 0.3",
+            ], ensure_ascii=False),
+            json.dumps([
+                "SOP-ECR-01: Thử nghiệm đối đầu trực tiếp (Side-by-side) Lô cũ vs Lô cải tiến",
+                "SOP-ECR-02: Kiểm tra tồn dư dung môi bay hơi & thẩm định 3 lô Pilot",
+            ], ensure_ascii=False),
+            "NAS-PRJ-IVD-EXTR",
+            "2026-12-05T14:00:00+07:00",
+        ),
+        (
+            "ECR-2026-002",
+            "[Cải tiến ECR] Bổ sung Chất Chỉ thị Màu Trực quan Vào MasterMix PCR Chống Nhầm Giếng",
+            "Kit Chẩn đoán Phân tử PCR/qPCR",
+            "ECR_IMPROVEMENT",
+            "NV-ABT-02",
+            4,
+            "ACTIVE",
+            "Cải tiến sản phẩm đang có: Bổ sung thuốc nhuộm trơ quang học giúp kỹ thuật viên nhận biết giếng đã nhỏ MasterMix bằng mắt thường mà không ảnh hưởng nền huỳnh quang FAM/VIC.",
+            json.dumps([
+                "Tín hiệu nền (Baseline RFU) thay đổi < 3% trên máy qPCR",
+                "Độ nhạy LoD và độ ổn định 12 tháng tương đương công thức gốc",
+            ], ensure_ascii=False),
+            json.dumps([
+                "SOP-ECR-03: Đo phổ hấp thụ & kiểm tra nhiễu huỳnh quang đa kênh",
+                "SOP-ECR-04: Chạy thẩm định lô chuyển giao sản xuất (Gate 4)",
+            ], ensure_ascii=False),
+            "NAS-PRJ-QPCR-VET",
+            "2026-12-01T10:00:00+07:00",
+        ),
+    ]
+    conn.executemany("INSERT OR REPLACE INTO rd_projects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rd_projects)
+
+    exp_logs = [
+        (
+            "LOG-0001", "RD-2026-001", "NV-ABT-03", 1, "SOP-EXTR-01",
+            "Hoàn thiện Đề cương PR-02 v1.1 & Sàng lọc sơ bộ 4 mẫu hạt từ Silanol",
+            "Đã hoàn thành đề cương cơ sở lý thuyết chuyên sâu và 5 SOP khảo sát. Chạy thử nghiệm 12 mẫu chuẩn: dòng hạt từ M2 (kích thước 1.0 µm) cho tốc độ gom từ < 8 giây và không bám thành giếng.",
+            "Yield TB = 44.8 ng/µL | A260/A280 = 1.87 | OD600 = 0.009 | Đạt yêu cầu trình mở Gate 2",
+            "NAS://RD-2026-001/02_De_Cuong/PR-02_v1.1.docx & Gel_Screening_M1_M4.png",
+            "2026-12-05T10:15:00+07:00",
+        ),
+        (
+            "LOG-0002", "RD-2026-002", "NV-ABT-06", 2, "SOP-QPCR-02",
+            "Tối ưu Gradient nhiệt độ gắn mồi (56°C – 62°C) cho 4 kênh màu",
+            "Tại 59.5°C và nồng độ Mg2+ 3.0 mM, cả 4 mục tiêu đều lên đường cong Sigmoid sắc nét, không xuất hiện primer-dimer ở chứng âm NTC sau 45 chu kỳ.",
+            "Hiệu suất E = 98.4% | R² = 0.998 | Ct(IC) = 27.6 ± 0.21",
+            "NAS://RD-2026-002/03_Toi_Uu/CFX_Amplification_Plot_Run04.png",
+            "2026-12-04T16:30:00+07:00",
+        ),
+        (
+            "LOG-0003", "ECR-2026-001", "NV-ABT-07", 3, "SOP-ECR-01",
+            "Đánh giá đối đầu 30 mẫu thực địa giữa Wash Buffer hiện hành và công thức ECR mới",
+            "Thời gian sấy khô giảm còn 3 phút trên máy EQ-EXTR-01, không ghi nhận hiện tượng kéo theo ethanol gây ức chế phản ứng khuếch đại.",
+            "ΔCt trung bình = -0.18 | CV lặp lại = 1.4%",
+            "NAS://ECR-2026-001/04_Tham_Dinh/SideBySide_30Samples_Summary.xlsx",
+            "2026-12-05T15:00:00+07:00",
+        ),
+    ]
+    conn.executemany("INSERT OR REPLACE INTO rd_experiment_logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", exp_logs)
 
     # Sinh 64 ticket tổng hợp có cấu trúc thực tế trải qua các trạng thái để kho dữ liệu >= 60 ticket theo chuẩn Đề 03
     base_time = dt.datetime(2026, 11, 15, 8, 0, tzinfo=dt.timezone.utc)
@@ -203,6 +367,8 @@ def seed_all(reset: bool = True, db_path: Path = None):
         "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
         "policies": conn.execute("SELECT COUNT(*) FROM policies").fetchone()[0],
         "assets_and_apps": conn.execute("SELECT COUNT(*) FROM assets_and_apps").fetchone()[0],
+        "rd_projects": conn.execute("SELECT COUNT(*) FROM rd_projects").fetchone()[0],
+        "rd_experiment_logs": conn.execute("SELECT COUNT(*) FROM rd_experiment_logs").fetchone()[0],
         "tickets": conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0],
     }
     conn.close()

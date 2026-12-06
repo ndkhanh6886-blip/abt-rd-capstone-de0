@@ -214,12 +214,13 @@ def generate_pdf():
     story.append(P("Đơn vị ứng dụng thực tế: <b>Công ty TNHH Giải pháp Y sinh ABT</b> | Mô hình chạy thực nghiệm: <b>Anthropic Claude API (claude-sonnet-4-6)</b>", s_sub))
 
     story.append(P(
-        "<b>Tóm tắt điều hành (Executive Summary):</b> Dự án thiết kế và triển khai một hệ thống phần mềm hoàn chỉnh có tích hợp Agent AI "
-        "nhằm tự động hóa có kiểm soát quy trình tiếp nhận, phân loại, tra cứu SOP/tồn kho và điều phối phê duyệt yêu cầu nội bộ "
-        "tại Phòng Nghiên cứu & Phát triển (R&D) tuân thủ ISO 13485 / ISO 9001 của Công ty TNHH Giải pháp Y sinh ABT. "
-        "Khác biệt cốt lõi so với một chatbot hỏi đáp thông thường là Agent <b>biết hành động đúng lúc</b> (tự động gọi công cụ tra cứu chính sách, "
-        "kiểm tra tồn kho enzyme/thiết bị, gom đóng phiếu trùng lặp bằng Hash Map O(1)) và <b>biết dừng đúng chỗ</b> (dừng hỏi lại khi thiếu dữ liệu, "
-        "dừng trước cổng phê duyệt của Trưởng phòng R&D, khóa mã băm SHA-256 của payload và dùng khóa chống lặp idempotency_key khi thực thi).",
+        "<b>Tóm tắt điều hành (Executive Summary):</b> Dự án thiết kế và triển khai một hệ thống phần mềm hợp nhất giữa "
+        "<b>Quản trị Dự án R&D theo Cổng giai đoạn (Stage-Gate 0→5 chuẩn ISO 13485 / ISO 9001)</b> và <b>Trợ lý AI Điều phối & Phê duyệt Yêu cầu Nội bộ</b> "
+        "tại Công ty TNHH Giải pháp Y sinh ABT. Từ không gian làm việc của từng đề tài nghiên cứu mới hoặc cải tiến sản phẩm (ECR), nghiên cứu viên ghi nhật ký "
+        "kết quả thử nghiệm (kèm đường dẫn ảnh/dữ liệu trên NAS) và gửi yêu cầu mở khóa Cổng tiếp theo hoặc xin cấp phát thiết bị/lô enzyme. "
+        "Trợ lý AI Claude <b>biết hành động đúng lúc</b> (tự động đọc 14 quy định ISO, kiểm tra tồn kho, gom đóng phiếu trùng bằng Hash Map O(1)) và "
+        "<b>biết dừng đúng chỗ</b> (dừng hỏi lại khi thiếu dữ liệu, dừng trước cổng phê duyệt của Trưởng phòng R&D, khóa mã băm SHA-256 chống sửa đổi sau ký "
+        "và tự động nhảy Cổng dự án / trừ kho đúng 1 lần qua idempotency_key).",
         s_box,
     ))
 
@@ -313,6 +314,7 @@ def generate_pdf():
         [C("<b>approvals</b>"), C("PK: approval_id; FK: ticket_id, approver_id"), C("decision (APPROVE | REJECT), approved_payload_sha256, is_valid (1=hiệu lực, 0=đã bị hủy do sửa payload sau duyệt).")],
         [C("<b>user_grants_and_allocations</b>"), C("PK: grant_id; UNIQUE: ticket_id"), C("beneficiary_user_id, target_id, quantity, approval_id, granted_at. Ràng buộc UNIQUE(ticket_id) chống cấp phát đúp ở tầng DB.")],
         [C("<b>idempotency_records</b>"), C("PK: idempotency_key"), C("operation, ticket_id, actor_id, response_json. Phục vụ trả lại đúng kết quả cũ khi client retry sau lỗi mạng.")],
+        [C("<b>rd_projects & rd_experiment_logs</b>"), C("PK: project_id, log_id"), C("Quản lý 6 đề tài nghiên cứu mới & cải tiến ECR theo 6 Cổng Stage-Gate (Gate 0..5), chỉ tiêu KPI, danh mục SOP và nhật ký đo lường/ảnh NAS; tự động tăng Cổng khi phiếu GATE-RELEASE-APPROVAL được duyệt thực thi.")],
         [C("<b>agent_traces</b>"), C("PK: trace_id"), C("event_type, state_before, state_after, tools_called_json, policy_applied, approval_id, llm_mode, latency_ms, input_tokens, output_tokens, cost_usd.")],
     ]
     story.append(make_table(db_tbl, [3.8 * cm, 4.1 * cm, 9.5 * cm]))

@@ -101,3 +101,25 @@ class ApprovalDecisionRequest(BaseModel):
 class ExecuteTicketRequest(BaseModel):
     idempotency_key: str = Field(..., min_length=4, max_length=120)
     simulate_timeout_after_commit: bool = Field(default=False)
+
+
+class CreateRDProjectRequest(BaseModel):
+    project_type: str = Field(default="NEW_RD", pattern="^(NEW_RD|ECR_IMPROVEMENT)$")
+    title: str = Field(..., min_length=5, max_length=250)
+    product_line: str = Field(..., min_length=3, max_length=120)
+    objective_summary: str = Field(..., min_length=10, max_length=2000)
+    kpi_targets: List[str] = Field(default_factory=list)
+    nas_folder_id: str = Field(default="NAS-PRJ-IVD-EXTR")
+
+
+class CreateExperimentLogRequest(BaseModel):
+    sop_code: str = Field(..., min_length=3, max_length=80)
+    batch_title: str = Field(..., min_length=5, max_length=200)
+    result_summary: str = Field(..., min_length=10, max_length=2000)
+    measured_metrics: str = Field(..., min_length=3, max_length=500)
+    evidence_file_ref: str = Field(default="NAS://03_Thuc_Nghiem_Toi_Uu/Raw_Data_va_Hinh_Anh/", max_length=400)
+
+
+class RequestGateAdvanceRequest(BaseModel):
+    achievement_summary: str = Field(..., min_length=10, max_length=2000)
+

@@ -51,6 +51,7 @@ KNOWN_ASSET_IDS = [
     "EQ-QUANT-01", "EQ-CENT-02", "ENZ-TAQ-LOT01", "ENZ-RT-LOT03", "ENZ-PK-LOT02",
     "ENZ-BST-LOT04", "APP-CFX-MAESTRO", "APP-UNICORN-FPLC", "APP-LIMS-OP",
     "APP-LIMS-ADMIN", "NAS-PRJ-IVD-EXTR", "NAS-PRJ-QPCR-VET", "NAS-PRJ-ENZ-SECRET",
+    "GATE-RELEASE-APPROVAL",
 ]
 
 
@@ -130,7 +131,7 @@ QUY TẮC BẮT BUỘC (BIẾT HÀNH ĐỘNG & BIẾT DỪNG):
 2. Phân loại đúng 1 trong 3 nhóm (`TicketCategory`):
    - `SOFTWARE_LIMS_SUPPORT`: Cài đặt/hướng dẫn phần mềm đọc dữ liệu (`APP-CFX-MAESTRO`, `APP-UNICORN-FPLC`), kích hoạt/mở khóa phiên `APP-LIMS-OP`, hoặc yêu cầu quyền quản trị `APP-LIMS-ADMIN`. Theo POL-01: yêu cầu cài đặt/sử dụng phần mềm phải nêu mã máy tính/máy trạm (ví dụ `PC-RD-01`, `LAPTOP-RD-07`, `WS-RD-02`...); nếu chưa nêu mã máy trạm (trừ trường hợp xin quyền `APP-LIMS-ADMIN` sẽ bị từ chối theo POL-03), hãy thêm `"workstation_id"` vào `missing_fields`.
    - `EQUIPMENT_REAGENT_ALLOCATION`: Đăng ký mượn thiết bị (`EQ-*`) hoặc xuất kho lô nguyên liệu Enzyme (`ENZ-*`). Theo POL-04 & POL-05: bắt buộc có mã tài sản (`extracted_target_id`), mục đích thực nghiệm/mã đề tài R&D (`justification`), số ngày sử dụng (`duration_days`, ví dụ 3 ngày -> 3) nếu là thiết bị `EQ-*`, và số lượng cụ thể (`requested_quantity`) nếu là enzyme `ENZ-*` (nếu ban đầu chỉ nói chung chung "một ít", "vài lọ" mà chưa có con số cụ thể thì thêm `"requested_quantity"` vào `missing_fields`).
-   - `PROJECT_GATE_ACCESS`: Cấp quyền thư mục dự án trên ổ mạng NAS (`NAS-PRJ-*`) hoặc mở khóa Cổng giai đoạn nghiên cứu. Bắt buộc có mã thư mục NAS (`extracted_target_id`, ví dụ `NAS-PRJ-IVD-EXTR`, `NAS-PRJ-QPCR-VET`, `NAS-PRJ-ENZ-SECRET`) và lý do/mã đề tài (`justification`).
+   - `PROJECT_GATE_ACCESS`: Cấp quyền thư mục dự án trên ổ mạng NAS (`NAS-PRJ-*`) hoặc trình mở khóa Cổng giai đoạn nghiên cứu Stage-Gate (`GATE-RELEASE-APPROVAL` theo POL-10). Bắt buộc có mã đối tượng (`extracted_target_id`: ví dụ `NAS-PRJ-IVD-EXTR`, `NAS-PRJ-QPCR-VET`, `NAS-PRJ-ENZ-SECRET`, hoặc `GATE-RELEASE-APPROVAL`) và lý do/mã đề tài (`justification`).
 3. Quy tắc gán `urgency_signal` chuẩn xác:
    - `"PRODUCTION_STOP"`: Sự cố khẩn cấp đang chạy lô, dừng chuyền, treo khóa phiên ngay giữa ca chạy mẫu (`CRITICAL`, SLA 2h).
    - `"IVD_VALIDATION_BLOCKER"`: Cần xử lý gấp để kịp tiến độ thẩm định IVD chiều nay / blocker thẩm định (`HIGH`, SLA 8h).

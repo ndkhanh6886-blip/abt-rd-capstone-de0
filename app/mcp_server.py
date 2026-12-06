@@ -74,5 +74,17 @@ def mcp_get_sla_priority_min_heap() -> str:
         conn.close()
 
 
+@mcp.tool()
+def mcp_list_rd_stage_gate_projects() -> str:
+    """Liệt kê toàn bộ Dự án R&D mới và Cải tiến sản phẩm (ECR) cùng trạng thái Cổng Stage-Gate (Gate 0->5) tại ABT."""
+    ensure_db_ready()
+    conn = get_conn()
+    try:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM rd_projects ORDER BY project_id").fetchall()]
+        return json.dumps({"rd_projects": rows}, ensure_ascii=False, indent=2)
+    finally:
+        conn.close()
+
+
 if __name__ == "__main__":
     mcp.run()

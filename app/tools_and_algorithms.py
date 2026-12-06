@@ -341,6 +341,22 @@ def tool_execute_controlled_action(
     if asset["asset_type"] in ("EQUIPMENT", "REAGENT_ENZYME"):
         conn.execute("UPDATE assets_and_apps SET available_qty = available_qty - ? WHERE asset_id = ?", (qty, target_id))
 
+    # Nếu đây là phiếu Mở Khóa Cổng Dự án R&D (GATE-RELEASE-APPROVAL), tự động tăng Cổng (Gate) của dự án tương ứng!
+    advanced_project_info = None
+    if target_id == "GATE-RELEASE-APPROVAL":
+        m_prj = re.search(r"((?:RD|ECR)-\d{4}-\d{3})", f"{t_row['title']} {t_row['description']} {payload.get('justification', '')}", flags=re.IGNORECASE)
+        if m_prj:
+            pid = m_prj.group(1).upper()
+            prj_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+            if prj_row:
+                new_gate = min(5, int(prj_row["current_gate"]) + 1)
+                new_status = "COMPLETED" if new_gate >= 5 else "ACTIVE"
+                conn.execute(
+                    "UPDATE rd_projects SET current_gate = ?, gate_status = ?, updated_at = ? WHERE project_id = ?",
+                    (new_gate, new_status, now_iso(), pid),
+                )
+                advanced_project_info = {"project_id": pid, "old_gate": prj_row["current_gate"], "new_gate": new_gate}
+
     grant_id = f"GRT-{uuid.uuid4().hex[:8].upper()}"
     conn.execute(
         "INSERT INTO user_grants_and_allocations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -356,6 +372,7 @@ def tool_execute_controlled_action(
         "approval_id": approval_id,
         "target_id": target_id,
         "quantity": qty,
+        "advanced_project": advanced_project_info,
         "idempotent_replay": False,
     }
     conn.execute(
