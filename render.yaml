@@ -11,7 +11,7 @@ services:
       - key: LLM_MODE
         value: anthropic
       - key: ANTHROPIC_MODEL
-        value: claude-sonnet-4-20250514
+        value: claude-sonnet-4-6
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: APP_SECRET_KEY

@@ -7,6 +7,8 @@ __pycache__/
 venv/
 data/*.sqlite3
 eval/*.sqlite3
+docs/*.sqlite3
+docs/*.mp4
 *.sqlite3-journal
 *.sqlite3-wal
 *.sqlite3-shm

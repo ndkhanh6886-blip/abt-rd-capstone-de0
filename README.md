@@ -76,7 +76,7 @@ pip install -r requirements.txt
    ```env
    LLM_MODE=anthropic
    ANTHROPIC_API_KEY=sk-ant-api03-...
-   ANTHROPIC_MODEL=claude-sonnet-4-20250514
+   ANTHROPIC_MODEL=claude-sonnet-4-6
    ```
    *(Lưu ý: Nếu chưa điền `ANTHROPIC_API_KEY`, hệ thống vẫn tự động chạy trơn tru ở chế độ kiểm thử tất định và hiển thị nhãn công khai `mock[SIMULATED_MODE]` trên giao diện đúng quy định Trang 2 Đề bài).*
 
@@ -124,5 +124,5 @@ python scripts/run_eval.py --mode mock
 python scripts/run_eval.py --mode anthropic
 ```
 Kết quả đầu ra được ghi tự động vào thư mục `eval/`:
-- `eval/results_40_cases.csv` & `eval/results_summary.json` (**100% pass** trên 30 ca test độc lập, **100% pass** trên 5 ca bảo mật và **100% pass** trên 5 ca lỗi & phục hồi).
+- `eval/results_40_cases.csv` & `eval/results_summary.json` (Thực đo trực tiếp trên `claude-sonnet-4-6`: **100% pass** trên 30 ca test độc lập, **100% pass** trên 5 ca bảo mật và **100% pass** trên 5 ca lỗi & phục hồi so với **15.0%** của Baseline đơn lẻ).
 - `eval/traces_redacted.jsonl` (Nhật ký gọi công cụ và chuyển trạng thái đã qua bộ lọc ẩn thông tin nhạy cảm).

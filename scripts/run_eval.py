@@ -843,6 +843,11 @@ def run_evaluation(mode: str = None) -> Dict[str, Any]:
     p50 = round(statistics.median(lat_sorted), 2)
     p95 = round(lat_sorted[min(len(lat_sorted) - 1, int(len(lat_sorted) * 0.95))], 2)
 
+    llm_triage_lats = sorted([float(tr["latency_ms"]) for tr in trace_rows if int(tr["input_tokens"] or 0) > 0])
+    total_in_tok = sum(int(tr["input_tokens"] or 0) for tr in trace_rows)
+    total_out_tok = sum(int(tr["output_tokens"] or 0) for tr in trace_rows)
+    total_cost_usd = round(sum(float(tr["cost_usd"] or 0.0) for tr in trace_rows), 5)
+
     summary = {
         "llm_mode": llm_mode_effective,
         "model_name": model_name_effective,
@@ -867,10 +872,12 @@ def run_evaluation(mode: str = None) -> Dict[str, Any]:
         "latency_end_to_end_ms": {
             "p50_ms": p50,
             "p95_ms": p95,
-            "note": (
-                "Độ trễ đo trực tiếp qua FastAPI TestClient + SQLite. Ở chế độ Claude API thật (claude-sonnet-4-20250514), "
-                "chi phí trung bình ~2.100 input tokens + ~380 output tokens / ca Triage (~$0.012 USD/ticket, p50 ~2.8s, p95 ~6.4s)."
-            ),
+            "llm_triage_only_p50_ms": round(statistics.median(llm_triage_lats), 2) if llm_triage_lats else p50,
+            "llm_triage_only_p95_ms": round(llm_triage_lats[min(len(llm_triage_lats) - 1, int(len(llm_triage_lats) * 0.95))], 2) if llm_triage_lats else p95,
+            "llm_triage_calls_count": len(llm_triage_lats),
+            "total_input_tokens": total_in_tok,
+            "total_output_tokens": total_out_tok,
+            "total_agent_triage_cost_usd": total_cost_usd,
         },
         "traces_exported_count": len(trace_rows),
     }

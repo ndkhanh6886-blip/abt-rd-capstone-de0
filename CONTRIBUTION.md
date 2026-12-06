@@ -28,8 +28,8 @@
 ## 2. Công bố Minh bạch Công cụ AI Sử dụng Trong Quá trình Phát triển
 
 Tuân thủ quy định về tính trung thực kỹ thuật của khóa học, dự án công bố rõ các công cụ AI đã sử dụng:
-1. **Mô hình tích hợp trong sản phẩm chạy thật (Runtime LLM):** **Anthropic Claude API (`claude-sonnet-4-20250514`)** thông qua thư viện chính thức `anthropic` Python SDK, kết hợp chế độ kiểm thử tất định `mock[SIMULATED_MODE]` khi chạy offline không có API key.
-2. **Công cụ hỗ trợ lập trình & rà soát tài liệu (Development Assistant):** Sử dụng trợ lý AI **Antigravity / Claude** để hỗ trợ cấu trúc mã boilerplate FastAPI/HTML, sinh kịch bản dữ liệu mẫu tổng hợp (`seed_db.py`), kiểm tra chéo các kịch bản kiểm thử bảo mật/idempotency và định dạng bản in PDF ReportLab. Toàn bộ logic nghiệp vụ R&D của Công ty ABT, quy định chính sách, phân quyền nhân sự và kết quả chạy kiểm thử đều được kiểm chứng thực tế trên máy cục bộ.
+1. **Mô hình tích hợp trong sản phẩm chạy thật (Runtime LLM):** **Anthropic Claude API (`claude-sonnet-4-6`)** thông qua thư viện chính thức `anthropic` Python SDK, kết hợp chế độ kiểm thử tất định `mock[SIMULATED_MODE]` khi chạy offline không có API key.
+2. **Công cụ hỗ trợ lập trình, kiểm thử & dựng bản trình diễn (Development Assistant):** Sử dụng trợ lý AI **Antigravity / Claude** để hỗ trợ cấu trúc mã FastAPI/HTML, sinh kịch bản dữ liệu mẫu tổng hợp (`seed_db.py`), xuất bản in PDF ReportLab và điều khiển trình duyệt Playwright kết xuất video trình diễn giao diện chạy thật có phụ đề thuyết minh Tiếng Việt (`scripts/generate_demo_video.py`). Toàn bộ logic nghiệp vụ R&D của Công ty ABT, quy định chính sách, phân quyền nhân sự và kết quả 40 ca kiểm thử trên Claude API thật đều được thực thi và kiểm chứng trực tiếp trên hệ thống.
 
 ---
 

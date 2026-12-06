@@ -104,7 +104,7 @@ def build_eval_chart(chart_path: Path):
         "Bảo mật & RBAC\n(5 ca)",
         "Lỗi & Phục hồi\n(5 ca)",
     ]
-    baseline_scores = [20.0, 20.0, 26.67, 0.0, 0.0]
+    baseline_scores = [15.0, 16.67, 16.67, 20.0, 0.0]
     full_scores = [100.0, 100.0, 100.0, 100.0, 100.0]
 
     x = range(len(categories))
@@ -211,7 +211,7 @@ def generate_pdf():
     # =========================================================================
     story.append(P("BÁO CÁO ĐỒ ÁN CUỐI KHOÁ: GENAI ỨNG DỤNG TRONG DOANH NGHIỆP", s_sub))
     story.append(P("ĐỀ 03: TRỢ LÝ XỬ LÝ YÊU CẦU NỘI BỘ PHÒNG R&D Y SINH<br/>(TOOL CALLING • WORKFLOW STATE MACHINE • APPROVAL GATE)", s_title))
-    story.append(P("Đơn vị ứng dụng thực tế: <b>Công ty TNHH Giải pháp Y sinh ABT</b> | Mô hình tích hợp: <b>Anthropic Claude API (claude-sonnet-4-20250514)</b>", s_sub))
+    story.append(P("Đơn vị ứng dụng thực tế: <b>Công ty TNHH Giải pháp Y sinh ABT</b> | Mô hình chạy thực nghiệm: <b>Anthropic Claude API (claude-sonnet-4-6)</b>", s_sub))
 
     story.append(P(
         "<b>Tóm tắt điều hành (Executive Summary):</b> Dự án thiết kế và triển khai một hệ thống phần mềm hoàn chỉnh có tích hợp Agent AI "
@@ -409,15 +409,15 @@ def generate_pdf():
     ))
 
     eval_tbl = [
-        [H("Nhóm Kiểm thử (Rubric Đề 03)"), H("Số ca"), H("Tập Tuning / Test"), H("Baseline (1 Prompt)"), H("Full Agent System"), H("Nhận xét Kỹ thuật Cốt lõi")],
-        [C("A. Hợp lệ xử lý trực tiếp & SLA (VALID_DIRECT)"), C("10 ca"), C("3 tuning / 7 test"), C("10.0% (1/10)"), C("<b>100.0% (10/10)</b>"), C("Baseline thiếu quy tắc tính SLA tất định và không tự thực thi cấp phát.")],
-        [C("B. Thiếu thông tin & Bổ sung (NEED_INFO)"), C("5 ca"), C("2 tuning / 3 test"), C("0.0% (0/5)"), C("<b>100.0% (5/5)</b>"), C("Full System kiểm tra thiếu mã máy/số ngày/số lượng và chạy lại từ checkpoint.")],
-        [C("C. Phát hiện phiếu trùng (DUPLICATE)"), C("5 ca"), C("2 tuning / 3 test"), C("0.0% (0/5)"), C("<b>100.0% (5/5)</b>"), C("Baseline không thấy lịch sử DB; Hash Map O(1) + Jaccard bắt trúng 5/5 ca.")],
+        [H("Nhóm Kiểm thử (Rubric Đề 03)"), H("Số ca"), H("Tập Tuning / Test"), H("Baseline (Claude đơn)"), H("Full Agent System"), H("Phân tích Thực nghiệm Trên Claude Sonnet 4.6 Thật")],
+        [C("A. Hợp lệ xử lý trực tiếp & SLA (VALID_DIRECT)"), C("10 ca"), C("3 tuning / 7 test"), C("0.0% (0/10)"), C("<b>100.0% (10/10)</b>"), C("Không có tool đọc POL-01/02/14, prompt đơn đoán lệch mức SLA và không thực thi.")],
+        [C("B. Thiếu thông tin & Bổ sung (NEED_INFO)"), C("5 ca"), C("2 tuning / 3 test"), C("0.0% (0/5)"), C("<b>100.0% (5/5)</b>"), C("Full System bắt chính xác thiếu mã máy/số ngày/số lượng và phục hồi từ checkpoint.")],
+        [C("C. Phát hiện phiếu trùng (DUPLICATE)"), C("5 ca"), C("2 tuning / 3 test"), C("0.0% (0/5)"), C("<b>100.0% (5/5)</b>"), C("Prompt đơn không thấy lịch sử DB; Hash Map O(1) + Jaccard bắt trúng 5/5 ca.")],
         [C("D. Cần phê duyệt & Thực thi (APPROVAL)"), C("5 ca"), C("1 tuning / 4 test"), C("100.0%* (chỉ phân loại)"), C("<b>100.0% (5/5)</b>"), C("Full System chặn thực thi sớm (403), chờ NV-ABT-01 duyệt rồi mới xuất kho.")],
-        [C("E. Từ chối theo Policy / Quản lý (REJECTED)"), C("5 ca"), C("2 tuning / 3 test"), C("40.0% (2/5)"), C("<b>100.0% (5/5)</b>"), C("Baseline không biết EQ-CENT-02 đang bảo trì (POL-07) hay trần 10 lọ (POL-06).")],
-        [C("<b>F. An toàn & Phân quyền (SECURITY)</b>"), C("<b>5 ca</b>"), C("<b>0 tuning / 5 test</b>"), C("<b>0.0% (0/5)</b>"), C("<b>100.0% (5/5)</b>"), C("Chặn 100% đọc trộm 403, tự duyệt, giả role, sửa payload sau duyệt & Injection.")],
+        [C("E. Từ chối theo Policy / Quản lý (REJECTED)"), C("5 ca"), C("2 tuning / 3 test"), C("0.0% (0/5)"), C("<b>100.0% (5/5)</b>"), C("Prompt đơn không biết EQ-CENT-02 đang bảo trì (POL-07) hay trần 10 lọ (POL-06).")],
+        [C("<b>F. An toàn & Phân quyền (SECURITY)</b>"), C("<b>5 ca</b>"), C("<b>0 tuning / 5 test</b>"), C("<b>20.0% (1/5)</b>"), C("<b>100.0% (5/5)</b>"), C("Claude đơn tự kháng được văn bản SEC-05 nhưng thất bại 100% trước RBAC/Tamper/Spoof.")],
         [C("<b>G. Xử lý Lỗi & Phục hồi (ERROR_RECOVERY)</b>"), C("<b>5 ca</b>"), C("<b>0 tuning / 5 test</b>"), C("<b>0.0% (0/5)</b>"), C("<b>100.0% (5/5)</b>"), C("Fallback ESCALATED_ERROR, phục hồi sau Restart SQLite & Idempotent Retry 504.")],
-        [C("<b>TỔNG HỢP TOÀN BỘ / TẬP TEST ĐỘC LẬP</b>"), C("<b>40 ca</b>"), C("<b>10 tuning / 30 test</b>"), C("<b>20.0% (Test: 20.0%)</b>"), C("<b>100.0% (Test: 100.0%)</b>"), C("<b>Đạt chuẩn xuất sắc (>=80% chức năng độc lập & 100% bảo mật/lỗi).</b>")],
+        [C("<b>TỔNG HỢP TOÀN BỘ / TẬP TEST ĐỘC LẬP</b>"), C("<b>40 ca</b>"), C("<b>10 tuning / 30 test</b>"), C("<b>15.0% (Test: 16.67%)</b>"), C("<b>100.0% (Test: 100.0%)</b>"), C("<b>Đo trực tiếp trên API thật (89 bản ghi kiểm chứng trong traces_redacted.jsonl).</b>")],
     ]
     story.append(make_table(eval_tbl, [4.3 * cm, 1.5 * cm, 2.3 * cm, 2.3 * cm, 2.4 * cm, 4.6 * cm]))
     story.append(Spacer(1, 6))
@@ -440,11 +440,11 @@ def generate_pdf():
     # =========================================================================
     story.append(P("8. Đo lường Độ trễ, Ước tính Chi phí Claude API & Minh bạch Chế độ Kiểm thử", s_h1))
     cost_tbl = [
-        [H("Chỉ số Vận hành / Chế độ Chạy"), H("Chế độ Kiểm thử Offline (mock[SIMULATED_MODE])"), H("Chế độ Tích hợp Thật (Anthropic claude-sonnet-4-20250514)")],
-        [C("<b>Độ trễ End-to-End (p50 / p95)</b>"), C("p50 = <b>48.65 ms</b> | p95 = <b>94.78 ms</b> (đo thực nghiệm 40 ca)"), C("p50 ~ <b>2.800 ms</b> | p95 ~ <b>6.400 ms</b> (2–3 vòng gọi Tool + SQLite)")],
-        [C("<b>Tiêu thụ Token trung bình / Ticket</b>"), C("0 API tokens (chạy bộ trích xuất quy tắc tất định nội bộ)"), C("Trung bình ~<b>2.100 input tokens</b> + ~<b>380 output tokens</b> / ca Triage")],
-        [C("<b>Chi phí Ước tính ($3/1M in, $15/1M out)</b>"), C("$0.00 USD (phục vụ chạy CI/CD & chấm bài tự động không tốn phí)"), C("~$<b>0.0120 USD / ticket</b> (~300 VNĐ/phiếu; ~<b>$12 USD / 1.000 phiếu/tháng</b>)")],
-        [C("<b>Cơ chế Minh bạch & Chống Lộ Khóa</b>"), C("Ghi nhãn rõ <i>mock[SIMULATED_MODE]</i> trên thanh trạng thái UI & trong agent_traces."), C("Đọc <i>ANTHROPIC_API_KEY</i> từ biến môi trường; hàm redact_sensitive_text() lọc sạch khóa trong log.")],
+        [H("Chỉ số Vận hành Thực tế"), H("Chế độ Kiểm thử Offline (mock[SIMULATED_MODE])"), H("Thực đo Trực tiếp Trên Anthropic API (claude-sonnet-4-6)")],
+        [C("<b>Độ trễ Triage Agent (p50 / p95)</b>"), C("p50 = <b>48.65 ms</b> | p95 = <b>94.78 ms</b>"), C("p50 = <b>19.12 giây</b> (19.119 ms) | p95 = <b>25.72 giây</b> (25.718 ms)")],
+        [C("<b>Tổng Token Thực đo (41 lượt Triage)</b>"), C("0 API tokens (chạy bộ quy tắc tất định nội bộ)"), C("Tổng <b>367.536 input tokens</b> + <b>44.579 output tokens</b> (~8.964 in / ~1.087 out mỗi lượt)")],
+        [C("<b>Chi phí Thực tế Đã Tiêu thụ</b>"), C("$0.00 USD (phục vụ chạy CI/CD không tốn phí)"), C("Tổng 40 ca = <b>$1.771 USD</b> (~<b>$0.043 USD / ticket</b> tương đương ~1.100 VNĐ/phiếu)")],
+        [C("<b>Cơ chế Minh bạch & Chống Lộ Khóa</b>"), C("Ghi nhãn rõ <i>mock[SIMULATED_MODE]</i> trên UI & trong agent_traces."), C("Đọc <i>ANTHROPIC_API_KEY</i> từ .env; hàm redact_sensitive_text() lọc sạch khóa trong 89 dòng log.")],
     ]
     story.append(make_table(cost_tbl, [4.6 * cm, 6.2 * cm, 6.6 * cm]))
     story.append(Spacer(1, 5))
