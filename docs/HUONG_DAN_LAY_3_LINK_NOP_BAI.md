@@ -20,10 +20,10 @@ Tôi đã chuẩn bị sẵn **Git cục bộ**, **`Dockerfile`**, **`render.yam
 2. Mở PowerShell tại thư mục dự án và chạy 3 dòng lệnh sau (thay `<TEN_GITHUB_CUA_BAN>` bằng username GitHub của bạn):
    ```powershell
    cd "C:\Users\KHANH\.gemini\antigravity\scratch\ABT-RD-Capstone-De03"
-   git remote add origin https://github.com/<TEN_GITHUB_CUA_BAN>/abt-rd-capstone-de03.git
    git push -u origin main
    ```
-3. Sao chép đường dẫn `https://github.com/<TEN_GITHUB_CUA_BAN>/abt-rd-capstone-de03` dán vào ô **`Link nộp source`**!
+   *(Hoặc chỉ cần nhấp đúp file `DAY_CODE_LEN_GITHUB.bat` trong thư mục dự án!)*
+3. Sao chép đường dẫn `https://github.com/ndkhanh6886-blip/abt-rd-capstone-de0` dán vào ô **`Link nộp source`**!
 
 ---
 
