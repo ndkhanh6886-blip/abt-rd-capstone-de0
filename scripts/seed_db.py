@@ -233,29 +233,81 @@ def seed_all(reset: bool = True, db_path: Path = None):
     conn.executemany("INSERT OR REPLACE INTO rd_projects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rd_projects)
 
     exp_logs = [
+        # --- RD-2026-001 (Hiện ở Gate 1: có lịch sử Gate 0 đã xong + Gate 1 đang thực hiện) ---
         (
-            "LOG-0001", "RD-2026-001", "NV-ABT-03", 1, "SOP-EXTR-01",
-            "Hoàn thiện Đề cương PR-02 v1.1 & Sàng lọc sơ bộ 4 mẫu hạt từ Silanol",
-            "Đã hoàn thành đề cương cơ sở lý thuyết chuyên sâu và 5 SOP khảo sát. Chạy thử nghiệm 12 mẫu chuẩn: dòng hạt từ M2 (kích thước 1.0 µm) cho tốc độ gom từ < 8 giây và không bám thành giếng.",
-            "Yield TB = 44.8 ng/µL | A260/A280 = 1.87 | OD600 = 0.009 | Đạt yêu cầu trình mở Gate 2",
-            "NAS://RD-2026-001/02_De_Cuong/PR-02_v1.1.docx & Gel_Screening_M1_M4.png",
+            "LOG-0001", "RD-2026-001", "NV-ABT-03", 0, "FM-01-INIT",
+            "[Gate 0] Nghiệm thu Đề xuất Ý tưởng FM-01 & Đánh giá Khả thi Kit Tách chiết Hạt từ",
+            "Hội đồng R&D thông qua nhu cầu phát triển Kit tách chiết hạt từ đa nền mẫu dùng chung cho máy 32 và 48 giếng; tự chủ 100% nguồn đệm và Proteinase K nội bộ.",
+            "Ước tính chi phí BOM giảm 38% so với nhập ngoại | Phân loại IVD: Loại A | Đã duyệt mở Gate 1",
+            "NAS://RD-2026-001/00_Gate0_FM01/FM-01_Approved_Signed.xlsx",
+            "2026-11-28T09:00:00+07:00",
+        ),
+        (
+            "LOG-0002", "RD-2026-001", "NV-ABT-03", 1, "SOP-EXTR-01",
+            "[Gate 1] Hoàn thiện Đề cương PR-02 v1.1 & Ban hành 5 SOP Khảo sát - Tối ưu",
+            "Đã xây dựng cơ sở lý thuyết cầu nối muối chaotropic Guanidine - Silanol, ma trận dFMEA và sàng lọc sơ bộ 4 dòng hạt từ (chọn dòng M2 kích thước 1.0 µm).",
+            "Yield sơ bộ = 44.8 ng/µL | A260/A280 = 1.87 | OD600 = 0.009 | Sẵn sàng trình mở Gate 2",
+            "NAS://RD-2026-001/01_Gate1_De_Cuong/PR-02_v1.1.docx",
             "2026-12-05T10:15:00+07:00",
         ),
+        # --- RD-2026-002 (Hiện ở Gate 2: có lịch sử Gate 0, Gate 1, Gate 2 khác biệt rõ ràng) ---
         (
-            "LOG-0002", "RD-2026-002", "NV-ABT-06", 2, "SOP-QPCR-02",
-            "Tối ưu Gradient nhiệt độ gắn mồi (56°C – 62°C) cho 4 kênh màu",
-            "Tại 59.5°C và nồng độ Mg2+ 3.0 mM, cả 4 mục tiêu đều lên đường cong Sigmoid sắc nét, không xuất hiện primer-dimer ở chứng âm NTC sau 45 chu kỳ.",
-            "Hiệu suất E = 98.4% | R² = 0.998 | Ct(IC) = 27.6 ± 0.21",
-            "NAS://RD-2026-002/03_Toi_Uu/CFX_Amplification_Plot_Run04.png",
-            "2026-12-04T16:30:00+07:00",
+            "LOG-0003", "RD-2026-002", "NV-ABT-06", 1, "SOP-QPCR-01",
+            "[Gate 1] Thiết kế In-silico & Kiểm định Nhiệt động học 4 Cặp Mồi/Probe Multiplex",
+            "Kiểm tra toàn bộ 12 oligo trên mô hình SantaLucia Nearest-Neighbor: ΔTm <= 1.6°C, không phát hiện bắt cặp chéo 3'-dimer giữa 4 kênh FAM/HEX/ROX/Cy5.",
+            "Tm Primer = 58.2–59.6°C | Tm Probe = 66.5–68.1°C | Đặc hiệu in-silico 100%",
+            "NAS://RD-2026-002/01_Gate1_De_Cuong/Primer_Design_Audit_Report.pdf",
+            "2026-11-29T14:00:00+07:00",
         ),
         (
-            "LOG-0003", "ECR-2026-001", "NV-ABT-07", 3, "SOP-ECR-01",
-            "Đánh giá đối đầu 30 mẫu thực địa giữa Wash Buffer hiện hành và công thức ECR mới",
-            "Thời gian sấy khô giảm còn 3 phút trên máy EQ-EXTR-01, không ghi nhận hiện tượng kéo theo ethanol gây ức chế phản ứng khuếch đại.",
-            "ΔCt trung bình = -0.18 | CV lặp lại = 1.4%",
-            "NAS://ECR-2026-001/04_Tham_Dinh/SideBySide_30Samples_Summary.xlsx",
+            "LOG-0004", "RD-2026-002", "NV-ABT-06", 2, "SOP-QPCR-02",
+            "[Gate 2] Tối ưu Ma trận DoE Nhiệt độ gắn mồi (56°C – 62°C) & Nồng độ Mg2+",
+            "Tại 59.5°C và Mg2+ 3.0 mM, cả 4 kênh huỳnh quang đều lên đường cong Sigmoid sắc nét, không xuất hiện primer-dimer ở giếng NTC sau 45 chu kỳ.",
+            "Hiệu suất E = 98.4% | R² = 0.998 | Ct(IC) = 27.6 ± 0.21",
+            "NAS://RD-2026-002/02_Gate2_Toi_Uu_DoE/CFX_Amplification_Plot_Run04.png",
+            "2026-12-04T16:30:00+07:00",
+        ),
+        # --- ECR-2026-001 (Hiện ở Gate 3: có lịch sử Gate 1 ECR -> Gate 2 DoE -> Gate 3 Thẩm định) ---
+        (
+            "LOG-0005", "ECR-2026-001", "NV-ABT-07", 1, "ECR-INIT-01",
+            "[Gate 1] Đề cương Cải tiến ECR & Đánh giá Tác động Thay đổi Đệm Rửa Số 2",
+            "Phân tích nguyên nhân: Wash Buffer 2 hiện hành chứa 70% Ethanol giữ nước làm kéo dài bước sấy hạt từ 8 phút. Lập phương án thay thế hệ dung môi bay hơi nhanh.",
+            "Mục tiêu sấy khô <= 3 phút | Không đổi thành phần Lysis & Elution",
+            "NAS://ECR-2026-001/01_Gate1_Ho_So_ECR/ECR-2026-001_Impact_Analysis.docx",
+            "2026-11-25T11:00:00+07:00",
+        ),
+        (
+            "LOG-0006", "ECR-2026-001", "NV-ABT-07", 2, "SOP-ECR-01",
+            "[Gate 2] Khảo sát DoE 3 Công thức Wash Buffer 2 Mới (WB2-A, WB2-B, WB2-C)",
+            "Công thức WB2-B giúp hạt từ khô hoàn toàn sau 2.5 phút trên thanh từ máy EQ-EXTR-01, chỉ số A260/A230 tăng từ 1.75 lên 1.98 (sạch muối hơn bản cũ).",
+            "Chốt công thức khóa thiết kế (Design Freeze): WB2-B | A260/A230 = 1.98",
+            "NAS://ECR-2026-001/02_Gate2_Toi_Uu_DoE/BM-LAB_WashBuffer_DoE.xlsx",
+            "2026-12-01T15:20:00+07:00",
+        ),
+        (
+            "LOG-0007", "ECR-2026-001", "NV-ABT-07", 3, "SOP-ECR-02",
+            "[Gate 3] Thẩm định Đối đầu Trực tiếp 30 Mẫu Thực địa (Lô hiện hành vs Lô cải tiến WB2-B)",
+            "Tổng thời gian chạy máy giảm từ 32 phút xuống 23 phút; 30/30 mẫu tương đồng kết quả định tính và định lượng 100%, không ức chế phản ứng qPCR.",
+            "ΔCt trung bình = -0.18 (tốt hơn nhẹ so với lô cũ) | CV lặp lại = 1.4%",
+            "NAS://ECR-2026-001/03_Gate3_Tham_Dinh/SideBySide_30Samples_Summary.xlsx",
             "2026-12-05T15:00:00+07:00",
+        ),
+        # --- ECR-2026-002 (Hiện ở Gate 4: đang sản xuất thử nghiệm chuyển giao 3 lô Pilot) ---
+        (
+            "LOG-0008", "ECR-2026-002", "NV-ABT-02", 3, "SOP-ECR-03",
+            "[Gate 3] Hoàn tất Thẩm định Không Nhiễu Phổ Huỳnh Quang FAM/VIC & Lão hóa 37°C",
+            "Chất chỉ thị màu xanh trơ quang học không làm thay đổi nền RFU (< 1.8%), độ nhạy LoD giữ nguyên tại 10 copies/phản ứng sau 14 ngày ủ 37°C.",
+            "Baseline RFU lệch +1.4% (< ngưỡng 3%) | LoD95% = 10 copies/rxn",
+            "NAS://ECR-2026-002/03_Gate3_Tham_Dinh/Optical_Interference_Validation.pdf",
+            "2026-11-28T16:10:00+07:00",
+        ),
+        (
+            "LOG-0009", "ECR-2026-002", "NV-ABT-02", 4, "SOP-ECR-04",
+            "[Gate 4] Pha chế & Kiểm định Độ Đồng nhất 3 Lô Sản xuất Pilot (LOT-P01, P02, P03)",
+            "Đã pha chế 3 lô Pilot quy mô 5.000 test/lô theo dự thảo Master BMR; đang kiểm tra tiêu chuẩn xuất xưởng COA và hoàn thiện tờ HDSD mới trước khi mở Gate 5.",
+            "CV liên lô 3 lô Pilot = 1.65% (<= 3%) | |ΔCt| liên lô = 0.22 chu kỳ",
+            "NAS://ECR-2026-002/04_Gate4_Pilot_BMR/Pilot_3Lots_QC_Summary.xlsx",
+            "2026-12-05T17:00:00+07:00",
         ),
     ]
     conn.executemany("INSERT OR REPLACE INTO rd_experiment_logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", exp_logs)

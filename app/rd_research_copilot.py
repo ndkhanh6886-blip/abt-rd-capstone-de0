@@ -805,3 +805,248 @@ def analyze_pcr_primers(
         "ai_expert_advice_vi": ai_advice,
         "llm_mode": llm_mode,
     }
+
+
+# =============================================================================
+# 6. KHUNG ĐẶC TẢ RIÊNG BIỆT CHO TỪNG CỔNG STAGE-GATE (GATE 0 -> GATE 5 CHUẨN ISO 13485)
+# =============================================================================
+STAGE_GATE_BLUEPRINTS: Dict[int, Dict[str, Any]] = {
+    0: {
+        "gate": 0,
+        "code": "GATE_0_CONCEPT_FM01",
+        "name": "Gate 0: Tiếp nhận Ý tưởng Đề xuất (FM-01) / Khởi tạo Yêu cầu Cải tiến (ECR)",
+        "folder_equivalent": "00_Gate0_De_Xuat_Y_Tuong_FM01/",
+        "purpose": "Xác định nhu cầu thực tế/lâm sàng, đánh giá sơ bộ tính khả thi kỹ thuật, phân loại trang thiết bị y tế IVD (Loại A/B/C/D) và ước tính giá thành nguyên liệu (BOM).",
+        "deliverables": [
+            "Biểu mẫu Đề xuất Nghiên cứu mới (FM-01.xlsx) hoặc Phiếu Yêu cầu Thay đổi Kỹ thuật (ECR)",
+            "Báo cáo Đánh giá Tính Khả thi Sơ bộ & Phân loại Rủi ro IVD (FM-01B.docx)",
+            "Quyết định phân công Chủ nhiệm đề tài & Khởi tạo thư mục NAS dự án",
+        ],
+        "exit_criteria": "Đề xuất có mục tiêu định lượng rõ ràng, nguồn nguyên liệu khả thi và được Trưởng phòng R&D phê duyệt mở khóa sang Gate 1.",
+    },
+    1: {
+        "gate": 1,
+        "code": "GATE_1_PROTOCOL_SOPS",
+        "name": "Gate 1: Thiết lập Đề cương Lý thuyết Chuyên sâu (PR-02) & Hệ thống SOP Khảo sát",
+        "folder_equivalent": "01_Gate1_De_Cuong_PR02_va_SOP/",
+        "purpose": "Phân tích sâu cơ chế hóa lý/sinh học phân tử cốt lõi, nhận diện rủi ro thất bại kỹ thuật (FMEA), thiết kế in-silico mồi/probe (nếu có) và ban hành bộ SOP thử nghiệm chuẩn.",
+        "deliverables": [
+            "Đề cương Nghiên cứu & Phát triển Chuyên sâu (PR-02.docx)",
+            "Bảng Phân tích Chế độ Lỗi và Tác động Thiết kế (dFMEA)",
+            "Bộ Quy trình Thử nghiệm Chuẩn (SOP khảo sát, tối ưu, thẩm định) & Báo cáo Kiểm định Mồi in-silico",
+        ],
+        "exit_criteria": "Đề cương PR-02 giải quyết triệt để cơ chế cốt lõi, đủ SOP định lượng và được Trưởng phòng R&D ký duyệt chuyển sang Gate 2.",
+    },
+    2: {
+        "gate": 2,
+        "code": "GATE_2_FORMULATION_DOE",
+        "name": "Gate 2: Nghiên cứu Khảo sát Sàng lọc & Tối ưu Hóa Công thức (DoE)",
+        "folder_equivalent": "02_Gate2_Khao_Sat_Toi_Uu_DoE/",
+        "purpose": "Thực hiện các đợt bố trí thí nghiệm đa yếu tố (DoE) tại phòng Lab để sàng lọc nguyên liệu (hạt từ, enzyme, đệm) và chốt Công thức Khóa thiết kế (Design Freeze).",
+        "deliverables": [
+            "Biểu mẫu Bố trí Thí nghiệm & Ghi chép Số liệu Phòng Lab (BM-LAB.xlsx)",
+            "Phiếu Xuất kho Lô Enzyme lõi / Đăng ký Lịch Thiết bị đo phục vụ khảo sát",
+            "Nhật ký Kết quả các đợt tối ưu công thức & Bản chốt Công thức Khóa (Design Freeze)",
+        ],
+        "exit_criteria": "Chốt được công thức tối ưu đạt các KPI nội bộ trên mẫu chuẩn và được phê duyệt mở khóa sang Gate 3 (Thẩm định).",
+    },
+    3: {
+        "gate": 3,
+        "code": "GATE_3_ANALYTICAL_VALIDATION",
+        "name": "Gate 3: Thẩm định Hiệu năng Phân tích (LoD, Độ lặp, Độ đặc hiệu) & Lão hóa 37°C",
+        "folder_equivalent": "03_Gate3_Tham_Dinh_Hieu_Nang_IVD/",
+        "purpose": "Chứng minh khách quan sản phẩm khóa thiết kế đáp ứng toàn bộ chỉ tiêu CLSI / MIQE / ISO 13485: Giới hạn phát hiện LoD 95%, khoảng tuyến tính R², độ chụm %CV và độ ổn định tăng tốc.",
+        "deliverables": [
+            "Tệp Dữ liệu Thô Thẩm định (.xlsx/.csv) & Hình ảnh Bằng chứng Gel điện di / Đường cong qPCR (.png/.jpg)",
+            "Biểu đồ Đường chuẩn / Biểu đồ Thống kê QC tự động & Báo cáo Phân tích Chuyên môn / CAPA",
+            "Báo cáo Độ ổn định Tăng tốc (37°C) & Đối đầu trực tiếp với sản phẩm tham chiếu",
+        ],
+        "exit_criteria": "Đạt 100% chỉ tiêu Acceptance KPIs đã cam kết ở Gate 1 (không còn điểm không phù hợp mở) để chuyển sang Gate 4 (Pilot).",
+    },
+    4: {
+        "gate": 4,
+        "code": "GATE_4_PILOT_TRANSFER",
+        "name": "Gate 4: Sản xuất Thử nghiệm Chuyển giao Quy mô Pilot (3 Lô Liên tiếp, BMR & COA)",
+        "folder_equivalent": "04_Gate4_San_Xuat_Pilot_Chuyen_Giao/",
+        "purpose": "Chuyển giao công thức từ R&D sang quy mô sản xuất thử 3 lô Pilot độc lập liên tiếp, thiết lập Hồ sơ Lô gốc (BMR), Tiêu chuẩn QC Xuất xưởng (COA) và Tờ Hướng dẫn Sử dụng (IFU).",
+        "deliverables": [
+            "Hồ sơ Quy trình Pha chế Lô Gốc (Master BMR), Tiêu chuẩn Xuất xưởng (COA) & Tờ HDSD (IFU) (TF-04.docx)",
+            "Số liệu Kiểm định Độ đồng nhất Liên lô trên 3 Lô Pilot liên tiếp (CV liên lô <= 3%, |ΔCt| <= 0.5)",
+        ],
+        "exit_criteria": "Cả 3 lô Pilot đạt chuẩn QC xuất xưởng đồng nhất và hoàn thiện bộ tài liệu chuyển giao sản xuất để tiến vào Gate 5.",
+    },
+    5: {
+        "gate": 5,
+        "code": "GATE_5_DHF_RELEASE",
+        "name": "Gate 5: Kiểm toán Hồ sơ Thiết kế Tổng thể (ISO 13485 DHF Audit) & Thương mại hóa",
+        "folder_equivalent": "05_Gate5_Kiem_Toan_Ho_So_DHF_Thuong_Mai/",
+        "purpose": "Rà soát tính toàn vẹn truy xuất nguồn gốc toàn bộ Hồ sơ Lịch sử Thiết kế (Design History File - DHF) từ Gate 0 đến Gate 4 trước khi ban hành thương mại / đăng ký lưu hành.",
+        "deliverables": [
+            "Báo cáo Kiểm toán Đầy đủ Hồ sơ Thiết kế ISO 13485 Mục 7.3 (DHF-05.docx)",
+            "Biên bản Phê duyệt Đóng Dự án R&D & Bàn giao Hồ sơ Lưu hành Chính thức",
+        ],
+        "exit_criteria": "Đủ 100% tài liệu, nhật ký số liệu và chữ ký số phê duyệt qua các cổng không có sai lệch.",
+    },
+}
+
+
+def generate_gate0_feasibility_docx(
+    project: Dict[str, Any],
+    notes: str,
+    author_name: str,
+    out_dir: Path,
+) -> Tuple[Path, str, Dict[str, Any]]:
+    llm_mode, model_name = resolve_effective_llm_mode()
+    pid = project["project_id"]
+    usage_meta = {"llm_mode": llm_mode, "model_name": model_name, "input_tokens": 0, "output_tokens": 0}
+
+    if llm_mode == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=65.0)
+        prompt = (
+            f"Bạn là Hội đồng Thẩm định Khả thi R&D Y sinh (Gate 0 - ISO 13485). Hãy phân tích tính khả thi cho đề xuất:\n"
+            f"- Mã dự án: {pid} ({project['title']}) | Mảng: {project['product_line']}\n"
+            f"- Mục tiêu: {project['objective_summary']}\n- Ghi chú bổ sung: {notes}\n"
+            "Hãy viết báo cáo ngắn gọn gồm 4 mục bằng tiếng Việt:\n"
+            "1. Đánh giá nhu cầu sử dụng & lợi thế cạnh tranh kỹ thuật;\n"
+            "2. Phân tích khả năng tự chủ nguyên liệu/thiết bị tại ABT & ước tính cấu trúc giá thành (BOM);\n"
+            "3. Phân loại mức độ rủi ro IVD (Loại A/B/C/D) & yêu cầu pháp lý;\n"
+            "4. Kết luận điều kiện cần chuẩn bị để mở khóa sang Gate 1."
+        )
+        resp = client.messages.create(model=model_name, max_tokens=1200, messages=[{"role": "user", "content": prompt}])
+        usage_meta["input_tokens"] = getattr(resp.usage, "input_tokens", 0)
+        usage_meta["output_tokens"] = getattr(resp.usage, "output_tokens", 0)
+        body_txt = "".join(b.text for b in resp.content if b.type == "text").strip()
+    else:
+        body_txt = (
+            f"1. Nhu cầu & Lợi thế kỹ thuật: Đề tài {pid} giải quyết trực tiếp nhu cầu chuẩn hóa chất lượng xét nghiệm của dòng {project['product_line']}.\n"
+            "2. Nguồn lực & Nguyên liệu: Tận dụng tối đa nguồn enzyme/hệ đệm nội bộ và thiết bị đo sẵn có tại phòng Lab ABT, giúp tối ưu chi phí BOM.\n"
+            "3. Pháp lý & ISO 13485: Áp dụng kiểm soát thiết kế theo Mục 7.3 ISO 13485 ngay từ bước khóa thông số đầu vào.\n"
+            "4. Kết luận Gate 0: Đủ tính khả thi kỹ thuật để trình Trưởng phòng R&D mở khóa sang Gate 1 (Soạn Đề cương PR-02)."
+        )
+
+    doc = docx.Document()
+    doc.add_heading(f"BÁO CÁO THẨM ĐỊNH TÍNH KHẢ THI GATE 0 (FM-01B) — {pid}", level=1)
+    doc.add_paragraph(f"Tên dự án: {project['title']} | Người thẩm định sơ bộ: {author_name}")
+    for line in body_txt.split("\n"):
+        if line.strip():
+            doc.add_paragraph(line.strip())
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_dir / f"FM-01B_Kha_Thi_Gate0_{pid}_{ts_tag}.docx"
+    doc.save(str(out_path))
+    return out_path, body_txt, usage_meta
+
+
+def generate_gate4_pilot_transfer_docx(
+    project: Dict[str, Any],
+    pilot_notes: str,
+    author_name: str,
+    out_dir: Path,
+) -> Tuple[Path, str, Dict[str, Any]]:
+    llm_mode, model_name = resolve_effective_llm_mode()
+    pid = project["project_id"]
+    usage_meta = {"llm_mode": llm_mode, "model_name": model_name, "input_tokens": 0, "output_tokens": 0}
+
+    if llm_mode == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=70.0)
+        prompt = (
+            f"Bạn là Chuyên gia Chuyển giao Công nghệ Sản xuất IVD (Gate 4 Design Transfer - ISO 13485). "
+            f"Hãy soạn Hồ sơ Chuyển giao Sản xuất 3 Lô Pilot cho dự án {pid} ({project['title']} - mảng {project['product_line']}).\n"
+            f"Chỉ tiêu KPI gốc: {json.dumps(project.get('kpi_targets', []), ensure_ascii=False)}\n"
+            f"Thông số quy mô lô Pilot: {pilot_notes or 'Sản xuất 3 lô Pilot độc lập liên tiếp, kiểm định bán thành phẩm & thành phẩm.'}\n"
+            "Hãy trình bày chi tiết 4 phần bằng tiếng Việt:\n"
+            "1. Lưu đồ Pha chế & Kiểm soát Trong Quá trình (IPC - In-Process Control cho Master BMR);\n"
+            "2. Kế hoạch Đánh giá Độ đồng nhất 3 Lô Pilot liên tiếp (Lot-to-Lot Consistency);\n"
+            "3. Bảng Tiêu chuẩn Kiểm nghiệm Xuất xưởng (Certificate of Analysis - COA);\n"
+            "4. Tóm tắt Cấu trúc Tờ Hướng dẫn Sử dụng (IFU) & Điều kiện Bảo quản."
+        )
+        resp = client.messages.create(model=model_name, max_tokens=1800, messages=[{"role": "user", "content": prompt}])
+        usage_meta["input_tokens"] = getattr(resp.usage, "input_tokens", 0)
+        usage_meta["output_tokens"] = getattr(resp.usage, "output_tokens", 0)
+        body_txt = "".join(b.text for b in resp.content if b.type == "text").strip()
+    else:
+        body_txt = (
+            f"1. Lưu đồ Master BMR & Kiểm soát IPC cho {pid}: Kiểm tra pH, độ dẫn điện và độ sạch Nuclease trước khi chiết rót định lượng.\n"
+            "2. Đánh giá 3 Lô Pilot liên tiếp (LOT-P01, LOT-P02, LOT-P03): Yêu cầu CV liên lô <= 3.0% và |ΔCt| <= 0.5 chu kỳ.\n"
+            "3. Tiêu chuẩn Xuất xưởng (COA): Ngoại quan đồng nhất, Chứng âm sạch 100%, Chứng dương và độ nhạy đạt 100% KPI.\n"
+            "4. Tờ Hướng dẫn Sử dụng (IFU): Quy định rõ quy trình thao tác, cảnh báo an toàn sinh học và hạn dùng theo dữ liệu ổn định."
+        )
+
+    doc = docx.Document()
+    doc.add_heading(f"HỒ SƠ CHUYỂN GIAO SẢN XUẤT PILOT GATE 4 (BMR • COA • IFU) — {pid}", level=1)
+    doc.add_paragraph(f"Dự án: {project['title']} | Người lập hồ sơ chuyển giao: {author_name}")
+    for line in body_txt.split("\n"):
+        if line.strip():
+            doc.add_paragraph(line.strip())
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_dir / f"TF-04_Chuyen_Giao_Pilot_BMR_COA_{pid}_{ts_tag}.docx"
+    doc.save(str(out_path))
+    return out_path, body_txt, usage_meta
+
+
+def generate_gate5_dhf_audit_docx(
+    project: Dict[str, Any],
+    author_name: str,
+    out_dir: Path,
+) -> Tuple[Path, str, Dict[str, Any]]:
+    llm_mode, model_name = resolve_effective_llm_mode()
+    pid = project["project_id"]
+    logs = project.get("experiment_logs") or []
+    arts = project.get("artifacts") or []
+    grants = project.get("allocated_resources") or []
+    usage_meta = {"llm_mode": llm_mode, "model_name": model_name, "input_tokens": 0, "output_tokens": 0}
+
+    audit_facts = {
+        "project_id": pid,
+        "current_gate": project["current_gate"],
+        "experiment_logs_count": len(logs),
+        "gates_with_logs": sorted(set(int(l["gate_number"]) for l in logs)),
+        "artifacts_count": len(arts),
+        "allocated_grants_count": len(grants),
+    }
+
+    if llm_mode == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=65.0)
+        prompt = (
+            f"Bạn là Trưởng đoàn Đánh giá Nội bộ Chất lượng ISO 13485 (Gate 5 Design History File Audit). "
+            f"Hãy rà soát hồ sơ thiết kế tổng thể của dự án {pid} ({project['title']}):\n"
+            f"- Dữ liệu kiểm kê DHF thực tế trong hệ thống: {json.dumps(audit_facts, ensure_ascii=False)}\n"
+            f"- Các chỉ tiêu thiết kế ban đầu: {json.dumps(project.get('kpi_targets', []), ensure_ascii=False)}\n"
+            "Hãy lập Báo cáo Tổng kết Rà soát Thiết kế (Gate 5) gồm: "
+            "(1) Ma trận Truy xuất Nguồn gốc Thiết kế (Design Input -> Design Output -> Verification/Validation -> Transfer); "
+            "(2) Đánh giá tính đầy đủ của chữ ký phê duyệt và nhật ký thực nghiệm; "
+            "(3) Kết luận nghiệm thu sẵn sàng thương mại hóa / lưu hành."
+        )
+        resp = client.messages.create(model=model_name, max_tokens=1400, messages=[{"role": "user", "content": prompt}])
+        usage_meta["input_tokens"] = getattr(resp.usage, "input_tokens", 0)
+        usage_meta["output_tokens"] = getattr(resp.usage, "output_tokens", 0)
+        body_txt = "".join(b.text for b in resp.content if b.type == "text").strip()
+    else:
+        body_txt = (
+            f"BÁO CÁO RÀ SOÁT HỒ SƠ LỊCH SỬ THIẾT KẾ (DHF AUDIT — ISO 13485 MỤC 7.3) CHO DỰ ÁN {pid}:\n"
+            f"- Tổng số đợt nhật ký thực nghiệm đã ghi nhận: {len(logs)} đợt (trải qua các cổng {audit_facts['gates_with_logs']}).\n"
+            f"- Tổng số tài liệu biểu mẫu & hình ảnh bằng chứng: {len(arts)} tệp | Biên bản cấp phát có chữ ký duyệt: {len(grants)}.\n"
+            "- Kết luận: Chuỗi truy xuất từ Yêu cầu đầu vào (Gate 0/1) đến Tối ưu (Gate 2), Thẩm định (Gate 3) và Pilot (Gate 4) minh bạch, đủ điều kiện đóng gói DHF."
+        )
+
+    doc = docx.Document()
+    doc.add_heading(f"BÁO CÁO KIỂM TOÁN HỒ SƠ THIẾT KẾ TỔNG THỂ GATE 5 (DHF AUDIT) — {pid}", level=1)
+    doc.add_paragraph(f"Dự án: {project['title']} | Chuyên gia rà soát: {author_name}")
+    for line in body_txt.split("\n"):
+        if line.strip():
+            doc.add_paragraph(line.strip())
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_dir / f"DHF-05_Kiem_Toan_Ho_So_Thiet_Ke_{pid}_{ts_tag}.docx"
+    doc.save(str(out_path))
+    return out_path, body_txt, usage_meta

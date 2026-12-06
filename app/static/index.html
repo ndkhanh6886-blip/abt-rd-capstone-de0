@@ -89,10 +89,13 @@
     }
     .gate-step {
       padding: 8px 6px; border-radius: 7px; text-align: center; font-size: 11.5px; font-weight: 700;
-      background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0;
+      background: #f1f5f9; color: #64748b; border: 1.5px solid #cbd5e1; cursor: pointer; transition: 0.15s; user-select: none;
     }
+    .gate-step:hover { transform: translateY(-1px); border-color: var(--blue); }
     .gate-step.done { background: #dcfce7; color: #166534; border-color: #86efac; }
-    .gate-step.current { background: var(--blue); color: #fff; border-color: #1e40af; box-shadow: 0 0 0 3px #bfdbfe; }
+    .gate-step.current { background: var(--blue); color: #fff; border-color: #1e40af; }
+    .gate-step.locked { background: #f8fafc; color: #94a3b8; border-style: dashed; }
+    .gate-step.viewing { box-shadow: 0 0 0 3px #f59e0b; transform: translateY(-1px); }
     .st-badge { padding: 4px 8px; border-radius: 5px; font-size: 11.5px; font-weight: 700; display: inline-block; }
     .st-PENDING_APPROVAL { background: #fef3c7; color: #b45309; }
     .st-NEED_INFO { background: #e0e7ff; color: #3730a3; }
@@ -233,66 +236,115 @@
             Chủ nhiệm đề tài: <strong id="pwLead"></strong> | Kho NAS: <span id="pwNas" class="mono"></span> | Trạng thái cổng: <strong id="pwGateStatus"></strong>
           </div>
 
+          <div style="margin-top:8px; font-size:12.2px; color:#0f766e; font-weight:600;">
+            👇 Bấm trực tiếp vào từng ô <b>Gate 0 → Gate 5</b> bên dưới để mở Ngăn Hồ sơ, Checklist đầu ra & Công cụ AI riêng của từng giai đoạn:
+          </div>
           <div class="gate-stepper" id="pwGateStepper"></div>
 
-          <!-- BẢNG CÔNG CỤ TRỢ LÝ AI NGHIÊN CỨU (DÙNG CHUNG CLAUDE API KEY TẠI SERVER) -->
-          <div style="background:#eff6ff; border:1.5px solid #93c5fd; border-radius:10px; padding:13px; margin-bottom:14px;">
-            <strong style="color:#0f2942; display:block; margin-bottom:8px; font-size:13.8px;">
-              🤖 Phòng Làm việc Nghiên cứu AI (Chạy bằng Claude API Trung tâm — Thay thế Claude Desktop / Antigravity):
-            </strong>
-            <div style="display:flex; gap:7px; flex-wrap:wrap;">
-              <button class="btn btn-primary" onclick="openWorkbenchPanel('protocol')">🧬 1. AI Soạn Đề cương & SOP (Xuất PR-02 .docx)</button>
-              <button class="btn btn-teal" onclick="openWorkbenchPanel('doe')">📊 2. AI Thiết kế Bảng DoE Lab (Xuất BM-LAB .xlsx)</button>
-              <button class="btn btn-purple" onclick="openWorkbenchPanel('uploadqc')">🔬 3. Tải Lên Số liệu & Ảnh Gel/qPCR → Tính QC & CAPA</button>
-              <button class="btn btn-success" id="btnRequestGate" onclick="openWorkbenchPanel('gate')">🚀 4. Trình Trưởng phòng Mở Cổng Tiếp theo</button>
-              <button class="btn btn-outline" onclick="jumpToRequestResourceForProject()">🧪 5. Xin Xuất Enzyme / Mượn Máy Cho Dự án</button>
-            </div>
-
-            <!-- Panel 1: AI Soạn Đề cương Chuyên sâu & Bộ SOP -> Xuất Word PR-02.docx -->
-            <div id="wb-protocol" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #93c5fd;">
-              <label><strong>Yêu cầu chuyên môn trọng tâm cần AI Claude phân tích sâu (cơ chế hóa lý, rủi ro FMEA, các SOP khảo sát & tối ưu):</strong></label>
-              <textarea id="pr02FocusInput" rows="2" placeholder="Ví dụ: Phân tích sâu cơ chế gắn hạt từ Silanol trong muối Guanidine, cách khử tồn dư ethanol/chất ức chế qPCR và lập đầy đủ SOP khảo sát - tối ưu DoE - thẩm định LoD..."></textarea>
-              <button class="btn btn-primary" onclick="runAiGenerateProtocol()">✨ Gọi Claude API Soạn Đề cương & Xuất File Word PR-02 (.docx)</button>
-              <div id="pr02ResultBox" class="hidden" style="margin-top:10px; background:#fff; padding:10px; border-radius:6px; border:1px solid #cbd5e1; white-space:pre-wrap; max-height:260px; overflow-y:auto;"></div>
-            </div>
-
-            <!-- Panel 2: AI Thiết kế Ma trận Thí nghiệm DoE -> Xuất Excel BM-LAB.xlsx -->
-            <div id="wb-doe" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #5eead4;">
-              <label><strong>Mục tiêu đợt bố trí thí nghiệm (AI sẽ sinh file Excel `BM-LAB.xlsx` có sẵn mã giếng, chứng dương/âm để in mang vào Lab):</strong></label>
-              <input id="doeGoalInput" value="Khảo sát so sánh hiệu suất thu hồi và độ tinh sạch giữa các công thức đệm kèm mẫu đối chiếu" />
-              <button class="btn btn-teal" onclick="runAiGenerateDoe()">📊 Gọi Claude API Sinh Biểu mẫu Excel Phòng Lab (.xlsx)</button>
-            </div>
-
-            <!-- Panel 3: Upload File Số liệu Excel/CSV + Upload Ảnh Kết quả Gel/qPCR -> Tính QC & AI Phân tích -->
-            <div id="wb-uploadqc" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #c4b5fd;">
-              <label><strong>Tải lên bảng số liệu đo thực tế (`.xlsx`/`.csv`) và/hoặc Ảnh chụp kết quả Gel điện di / Biểu đồ qPCR (`.png`/`.jpg`):</strong></label>
-              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                <input id="qcSopCode" value="SOP-EXTR-02" placeholder="Mã SOP thử nghiệm" />
-                <input id="qcBatchTitle" placeholder="Tên đợt thử nghiệm (VD: Lô khảo sát đệm rửa #03)" />
+          <!-- KHUNG CHI TIẾT RIÊNG BIỆT CỦA TỪNG CỔNG STAGE-GATE (THAY ĐỔI HOÀN TOÀN THEO GATE ĐANG CHỌN!) -->
+          <div id="gateStageContainer" style="background:#eff6ff; border:1.5px solid #93c5fd; border-radius:10px; padding:14px; margin-bottom:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+              <div>
+                <span id="gsStatusPill" class="st-badge st-PLANNED">ĐANG MỞ</span>
+                <span id="gsFolderTag" class="mono" style="margin-left:6px;">01_Gate1_De_Cuong/</span>
               </div>
-              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                <div>
-                  <small><b>📊 Chọn File Excel/CSV số liệu đo (Tuỳ chọn):</b></small>
-                  <input type="file" id="qcDataFile" accept=".xlsx,.xlsm,.csv" />
-                </div>
-                <div>
-                  <small><b>🖼 Chọn Ảnh kết quả Gel / qPCR `.png/.jpg` (Tuỳ chọn):</b></small>
-                  <input type="file" id="qcImageFile" accept=".png,.jpg,.jpeg,.webp" />
-                </div>
+              <small style="color:#475569;">Tiến độ thực tế của dự án: <b id="gsRealCurrentGate">Gate 1</b></small>
+            </div>
+            <h3 id="gsName" style="margin:4px 0 6px; font-size:15.5px; color:#0f2942;">Gate 1</h3>
+            <p id="gsPurpose" style="margin:0 0 10px; color:#334155; line-height:1.45;"></p>
+
+            <div class="grid-2" style="margin-bottom:10px;">
+              <div style="background:#fff; padding:9px 12px; border-radius:7px; border:1px solid #dbeafe;">
+                <strong style="color:#1e3a8a; font-size:12.8px;">📂 Hồ sơ Bắt buộc Phải Có Ở Gate Này:</strong>
+                <ul id="gsDeliverables" style="margin:5px 0 0; padding-left:18px; font-size:12.6px; line-height:1.5;"></ul>
               </div>
-              <textarea id="qcNotes" rows="2" placeholder="Ghi chú hiện tượng quan sát được trong phòng thí nghiệm..."></textarea>
-              <button class="btn btn-purple" onclick="runUploadAndAnalyzeQc()">🔬 Tải Lên -> Tính Thống kê Toán học (%CV, R², E%) + Nhờ Claude Vision Phân tích</button>
+              <div style="background:#fff; padding:9px 12px; border-radius:7px; border:1px solid #dbeafe;">
+                <strong style="color:#166534; font-size:12.8px;">🏁 Điều kiện Nghiệm thu Qua Cổng (Exit Criteria):</strong>
+                <p id="gsExitCriteria" style="margin:5px 0 0; font-size:12.6px; color:#334155; line-height:1.5;"></p>
+              </div>
             </div>
 
-            <!-- Panel 4: Trình Trưởng phòng mở khóa Cổng tiếp theo -->
-            <div id="wb-gate" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #86efac;">
-              <label><strong>Tóm tắt kết quả đạt được ở cổng hiện tại để gửi Trợ lý AI thẩm tra & trình Trưởng phòng R&D duyệt mở cổng mới:</strong></label>
-              <textarea id="gateSummaryInput" rows="2"></textarea>
-              <button class="btn btn-success" onclick="submitGateAdvanceRequest()">🚀 Gửi Hồ sơ Mở Cổng (Qua AI Thẩm tra → Bàn Trưởng phòng Quốc Bảo)</button>
+            <!-- Hộp Cảnh báo Khóa Cổng nếu bấm vào Gate tương lai (> current_gate) -->
+            <div id="gsLockedNotice" class="hidden" style="background:#fffbeb; border:1.5px solid #f59e0b; border-radius:8px; padding:12px; color:#92400e;">
+              <strong>🔒 CỔNG NÀY ĐANG KHÓA THEO QUY TRÌNH STAGE-GATE ISO 13485!</strong>
+              <p id="gsLockedText" style="margin:5px 0 8px; font-size:13px;"></p>
+              <button class="btn btn-warn" onclick="switchViewingGate(parseInt(selectedProject.current_gate, 10))">⬅ Quay về Cổng Đang Thực Hiện Để Làm Hồ Sơ Mở Cổng</button>
+            </div>
+
+            <!-- Khối Công cụ AI Chuyên biệt Của Từng Gate (Chỉ mở khi viewingGate <= current_gate) -->
+            <div id="gsActiveToolsArea">
+              <strong style="color:#0f2942; display:block; margin-bottom:8px; font-size:13.5px;" id="gsToolsHeader">
+                🤖 Công cụ AI & Tác nghiệp Chuyên biệt Của Cổng Này:
+              </strong>
+              <div id="gsButtonsBar" style="display:flex; gap:7px; flex-wrap:wrap;"></div>
+
+              <!-- Panel Gate 0: Thẩm định tính khả thi FM-01B -->
+              <div id="wb-gate0" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #93c5fd;">
+                <label><strong>Ghi chú bối cảnh thị trường / nguồn nguyên liệu để AI đánh giá tính khả thi Gate 0 (Xuất Word `FM-01B.docx`):</strong></label>
+                <textarea id="g0NotesInput" rows="2" placeholder="Ví dụ: Sản phẩm hướng tới các phòng xét nghiệm vừa và nhỏ, tận dụng enzyme nội bộ của ABT..."></textarea>
+                <button class="btn btn-primary" onclick="runAiGate0Feasibility()">✨ Gọi Claude API Lập Báo cáo Thẩm định Khả thi Gate 0 (.docx)</button>
+              </div>
+
+              <!-- Panel Gate 1: AI Soạn Đề cương Chuyên sâu & Bộ SOP -> Xuất Word PR-02.docx -->
+              <div id="wb-protocol" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #93c5fd;">
+                <label><strong>Yêu cầu chuyên môn trọng tâm cần AI Claude phân tích sâu (cơ chế hóa lý, rủi ro dFMEA, các SOP khảo sát & tối ưu):</strong></label>
+                <textarea id="pr02FocusInput" rows="2" placeholder="Ví dụ: Phân tích sâu cơ chế gắn hạt từ Silanol trong muối Guanidine, cách khử tồn dư ethanol/chất ức chế qPCR và lập đầy đủ SOP..."></textarea>
+                <button class="btn btn-primary" onclick="runAiGenerateProtocol()">✨ Gọi Claude API Soạn Đề cương & Xuất File Word PR-02 (.docx)</button>
+                <div id="pr02ResultBox" class="hidden" style="margin-top:10px; background:#fff; padding:10px; border-radius:6px; border:1px solid #cbd5e1; white-space:pre-wrap; max-height:260px; overflow-y:auto;"></div>
+              </div>
+
+              <!-- Panel Gate 2: AI Thiết kế Ma trận Thí nghiệm DoE -> Xuất Excel BM-LAB.xlsx -->
+              <div id="wb-doe" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #5eead4;">
+                <label><strong>Mục tiêu đợt bố trí thí nghiệm Gate 2 (AI sinh file Excel `BM-LAB.xlsx` có sẵn mã giếng, chứng dương/âm mang vào Lab):</strong></label>
+                <input id="doeGoalInput" value="Khảo sát ma trận DoE so sánh hiệu suất thu hồi và độ tinh sạch giữa các công thức đệm kèm mẫu đối chiếu" />
+                <button class="btn btn-teal" onclick="runAiGenerateDoe()">📊 Gọi Claude API Sinh Biểu mẫu Excel Phòng Lab (.xlsx)</button>
+              </div>
+
+              <!-- Panel Gate 2 / Gate 3 / Gate 4: Upload File Số liệu Excel/CSV + Upload Ảnh Kết quả Gel/qPCR -->
+              <div id="wb-uploadqc" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #c4b5fd;">
+                <label><strong id="qcFormTitle">Tải lên bảng số liệu đo thực tế (`.xlsx`/`.csv`) và/hoặc Ảnh chụp kết quả Gel điện di / Biểu đồ qPCR (`.png`/`.jpg`):</strong></label>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                  <input id="qcSopCode" value="SOP-EXTR-02" placeholder="Mã SOP áp dụng" />
+                  <input id="qcBatchTitle" placeholder="Tên đợt/lô thử nghiệm..." />
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                  <div>
+                    <small><b>📊 Chọn File Excel/CSV số liệu đo (Tuỳ chọn):</b></small>
+                    <input type="file" id="qcDataFile" accept=".xlsx,.xlsm,.csv" />
+                  </div>
+                  <div>
+                    <small><b>🖼 Chọn Ảnh kết quả Gel / qPCR `.png/.jpg` (Tuỳ chọn):</b></small>
+                    <input type="file" id="qcImageFile" accept=".png,.jpg,.jpeg,.webp" />
+                  </div>
+                </div>
+                <textarea id="qcNotes" rows="2" placeholder="Ghi chú hiện tượng quan sát được..."></textarea>
+                <button class="btn btn-purple" onclick="runUploadAndAnalyzeQc()">🔬 Tải Lên Cổng Này -> Tính Thống kê (%CV, R², E%) + Nhờ Claude Vision Phân tích</button>
+              </div>
+
+              <!-- Panel Gate 4: Hồ sơ chuyển giao sản xuất 3 lô Pilot BMR / COA / IFU -->
+              <div id="wb-gate4" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #93c5fd;">
+                <label><strong>Thông số quy mô lô sản xuất thử nghiệm Pilot (ví dụ cỡ lô 5.000 test, điều kiện pha chế, yêu cầu QC xuất xưởng COA):</strong></label>
+                <textarea id="g4PilotInput" rows="2" placeholder="Ví dụ: Chuyển giao pha chế 3 lô Pilot liên tiếp (LOT-P01, P02, P03), thiết lập IPC kiểm soát bán thành phẩm, tiêu chuẩn COA và tờ HDSD..."></textarea>
+                <button class="btn btn-primary" onclick="runAiGate4Pilot()">🏭 Gọi Claude API Soạn Hồ sơ Chuyển giao Pilot (BMR • COA • IFU .docx)</button>
+              </div>
+
+              <!-- Panel Trình Trưởng phòng mở khóa Cổng tiếp theo -->
+              <div id="wb-gate" class="hidden" style="margin-top:11px; padding-top:10px; border-top:1px dashed #86efac;">
+                <label><strong>Tóm tắt kết quả nghiệm thu cổng hiện tại để gửi Trợ lý AI thẩm tra & trình Trưởng phòng R&D ký mở cổng kế tiếp:</strong></label>
+                <textarea id="gateSummaryInput" rows="2"></textarea>
+                <button class="btn btn-success" onclick="submitGateAdvanceRequest()">🚀 Gửi Hồ sơ Mở Cổng (Qua AI Thẩm tra → Bàn Trưởng phòng Quốc Bảo)</button>
+              </div>
+
+              <div id="gateDocPreviewBox" class="hidden" style="margin-top:10px; background:#fff; padding:10px; border-radius:6px; border:1px solid #cbd5e1; white-space:pre-wrap; max-height:260px; overflow-y:auto;"></div>
             </div>
           </div>
 
-          <p style="margin:6px 0;"><strong>Mục tiêu kỹ thuật tổng quát:</strong> <span id="pwObj"></span></p>
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+            <p style="margin:0;"><strong>Mục tiêu tổng thể dự án:</strong> <span id="pwObj"></span></p>
+            <button class="btn btn-outline" id="btnToggleGateFilter" onclick="toggleShowAllGates()" style="padding:4px 10px; font-size:12px;">
+              🔍 Đang lọc riêng hồ sơ của Gate đang chọn (Bấm để xem gộp cả 6 Gate)
+            </button>
+          </div>
 
           <div class="grid-2" style="margin-top:10px;">
             <div style="background:#f8fafc; padding:10px 12px; border-radius:8px; border:1px solid #e2e8f0;">
@@ -522,6 +574,9 @@
   let currentUser = null;
   let selectedTicket = null;
   let selectedProject = null;
+  let stageGateBlueprints = {};
+  let viewingGate = null;
+  let showAllGatesMode = false;
 
   const STATE_LABELS_VI = {
     "NEW": "Mới tạo (NEW)",
@@ -611,11 +666,24 @@
   }
 
   function openWorkbenchPanel(which) {
-    ["protocol", "doe", "uploadqc", "gate"].forEach(p => {
+    ["gate0", "protocol", "doe", "uploadqc", "gate4", "gate"].forEach(p => {
       const el = document.getElementById("wb-" + p);
+      if (!el) return;
       if (p === which) el.classList.toggle("hidden");
       else el.classList.add("hidden");
     });
+  }
+
+  function switchViewingGate(gateIdx) {
+    viewingGate = parseInt(gateIdx, 10);
+    openWorkbenchPanel("NONE");
+    document.getElementById("gateDocPreviewBox").classList.add("hidden");
+    if (selectedProject) renderSelectedProject(selectedProject);
+  }
+
+  function toggleShowAllGates() {
+    showAllGatesMode = !showAllGatesMode;
+    if (selectedProject) renderSelectedProject(selectedProject);
   }
 
   // =========================================================================
@@ -625,9 +693,14 @@
     if (!authToken) return;
     try {
       const data = await apiFetch("/api/projects");
+      stageGateBlueprints = data.stage_gate_blueprints || stageGateBlueprints;
       const list = data.projects || [];
       const container = document.getElementById("projectsList");
+      const prevId = selectedProject ? selectedProject.project_id : null;
       selectedProject = list.find(x => x.project_id === preferId) || list[0] || null;
+      if (selectedProject && (prevId !== selectedProject.project_id || viewingGate === null)) {
+        viewingGate = parseInt(selectedProject.current_gate, 10);
+      }
 
       container.innerHTML = list.map(p => {
         const isAct = selectedProject && p.project_id === selectedProject.project_id;
@@ -657,6 +730,9 @@
     try {
       const p = await apiFetch(`/api/projects/${pid}`);
       selectedProject = p;
+      viewingGate = parseInt(p.current_gate, 10);
+      openWorkbenchPanel("NONE");
+      document.getElementById("gateDocPreviewBox").classList.add("hidden");
       await loadProjects(pid);
     } catch (e) {
       showAlert(e.message, true);
@@ -675,34 +751,128 @@
     document.getElementById("pwObj").textContent = p.objective_summary;
 
     const curG = parseInt(p.current_gate, 10);
+    if (viewingGate === null || viewingGate === undefined) viewingGate = curG;
+
+    // 1. Vẽ 6 ô Gate 0..5 bấm chọn được với biểu tượng trạng thái rõ ràng
     document.getElementById("pwGateStepper").innerHTML = GATE_SHORT_LABELS.map((lbl, idx) => {
-      const cls = idx < curG ? "done" : (idx === curG ? "current" : "");
-      return `<div class="gate-step ${cls}">${lbl.replace("\n", "<br/>")}</div>`;
+      const stateCls = idx < curG ? "done" : (idx === curG ? "current" : "locked");
+      const viewCls = idx === viewingGate ? "viewing" : "";
+      const icon = idx < curG ? "✅ " : (idx === curG ? "🟦 " : "🔒 ");
+      const parts = lbl.split("\n");
+      return `<div class="gate-step ${stateCls} ${viewCls}" onclick="switchViewingGate(${idx})" title="Bấm để mở ngăn hồ sơ ${parts[0]}">${icon}${parts[0]}<br/><span style="font-weight:600; font-size:10.8px;">${parts[1] || ""}</span></div>`;
     }).join("");
 
+    // 2. Đổ nội dung đặc thù riêng của viewingGate đang mở!
+    const bp = stageGateBlueprints[String(viewingGate)] || stageGateBlueprints[viewingGate] || {
+      name: `Gate ${viewingGate}`,
+      folder_equivalent: `0${viewingGate}_Gate${viewingGate}/`,
+      purpose: "Thực hiện hồ sơ nghiên cứu theo quy định giai đoạn.",
+      deliverables: ["Hồ sơ giai đoạn"],
+      exit_criteria: "Nghiệm thu đạt yêu cầu."
+    };
+
+    document.getElementById("gsRealCurrentGate").textContent = `Gate ${curG}/5`;
+    document.getElementById("gsFolderTag").textContent = `📁 ${bp.folder_equivalent}`;
+    document.getElementById("gsName").textContent = bp.name;
+    document.getElementById("gsPurpose").textContent = bp.purpose;
+    document.getElementById("gsDeliverables").innerHTML = (bp.deliverables || []).map(d => `<li>${escapeHtml(d)}</li>`).join("");
+    document.getElementById("gsExitCriteria").textContent = bp.exit_criteria;
+
+    const statusPill = document.getElementById("gsStatusPill");
+    const lockedBox = document.getElementById("gsLockedNotice");
+    const activeTools = document.getElementById("gsActiveToolsArea");
+
+    if (viewingGate < curG) {
+      statusPill.className = "st-badge st-EXECUTED";
+      statusPill.textContent = `✅ GATE ${viewingGate} ĐÃ NGHIỆM THU QUA CỔNG`;
+      lockedBox.classList.add("hidden");
+      activeTools.classList.remove("hidden");
+    } else if (viewingGate === curG) {
+      statusPill.className = "st-badge st-PLANNED";
+      statusPill.textContent = `🟦 GATE ${viewingGate} ĐANG MỞ TÁC NGHIỆP CHÍNH`;
+      lockedBox.classList.add("hidden");
+      activeTools.classList.remove("hidden");
+    } else {
+      statusPill.className = "st-badge st-CLOSED";
+      statusPill.textContent = `🔒 GATE ${viewingGate} ĐANG KHÓA (CHƯA MỞ CỔNG)`;
+      lockedBox.classList.remove("hidden");
+      document.getElementById("gsLockedText").textContent =
+        `Dự án ${p.project_id} hiện mới đang ở Gate ${curG}. Theo quy trình kiểm soát thiết kế ISO 13485, toàn bộ công cụ thực thi của Gate ${viewingGate} đang bị khóa cho tới khi hồ sơ Gate ${curG} được Trưởng phòng R&D (NV-ABT-01) ký duyệt mở cổng!`;
+      activeTools.classList.add("hidden");
+    }
+
+    // 3. Sinh Bộ Nút Bấm Công cụ AI KHÁC BIỆT HOÀN TOÀN Theo Từng Gate (0, 1, 2, 3, 4, 5)!
     const nextG = Math.min(5, curG + 1);
-    const btnGate = document.getElementById("btnRequestGate");
-    btnGate.textContent = curG >= 5
-      ? "✅ Đã hoàn tất Gate 5"
-      : `🚀 4. Trình Trưởng phòng Mở Gate ${curG} → Gate ${nextG}`;
-    btnGate.disabled = curG >= 5;
+    const advanceBtnHtml = (viewingGate === curG && curG < 5)
+      ? `<button class="btn btn-success" id="btnRequestGate" onclick="openWorkbenchPanel('gate')">🚀 Trình Trưởng phòng Mở Khóa Gate ${curG} → Gate ${nextG}</button>`
+      : "";
+
+    let gateButtonsHtml = "";
+    if (viewingGate === 0) {
+      gateButtonsHtml = `
+        <button class="btn btn-primary" onclick="openWorkbenchPanel('gate0')">🤖 AI Đánh giá Tính Khả thi & Phân loại IVD (Xuất FM-01B .docx)</button>
+        <a class="btn btn-outline" href="/api/templates/fm01.xlsx" target="_blank">📥 Tải Biểu mẫu Gốc FM-01.xlsx</a>
+        ${advanceBtnHtml}
+      `;
+    } else if (viewingGate === 1) {
+      gateButtonsHtml = `
+        <button class="btn btn-primary" onclick="openWorkbenchPanel('protocol')">🧬 AI Soạn Đề cương Lý thuyết Chuyên sâu, dFMEA & Bộ SOP (Xuất PR-02 .docx)</button>
+        <button class="btn btn-teal" onclick="switchTab('primer')">🔍 Mở Phòng Kiểm định Nhiệt động học Mồi / Probe PCR</button>
+        <button class="btn btn-outline" onclick="jumpToRequestNasForProject()">🗂 Xin Cấp quyền Thư mục NAS Dự án (${p.nas_folder_id})</button>
+        ${advanceBtnHtml}
+      `;
+    } else if (viewingGate === 2) {
+      document.getElementById("qcFormTitle").textContent = "[Gate 2 — Sàng lọc & Tối ưu] Nộp số liệu các mẻ khảo sát DoE & ảnh Gel/OD600 để AI xác định công thức tối ưu:";
+      gateButtonsHtml = `
+        <button class="btn btn-teal" onclick="openWorkbenchPanel('doe')">📊 AI Thiết kế Ma trận Thí nghiệm DoE (Xuất Biểu mẫu Phòng Lab BM-LAB .xlsx)</button>
+        <button class="btn btn-purple" onclick="openWorkbenchPanel('uploadqc')">🔬 Nộp Số liệu & Ảnh Khảo sát DoE Gate 2 → AI Phân tích Tối ưu</button>
+        <button class="btn btn-outline" onclick="jumpToRequestResourceForProject()">🧪 Xin Xuất kho Lô Enzyme / Đặt lịch Máy Lab Khảo sát</button>
+        ${advanceBtnHtml}
+      `;
+    } else if (viewingGate === 3) {
+      document.getElementById("qcFormTitle").textContent = "[Gate 3 — Thẩm định Hiệu năng IVD] Tải bảng số liệu thẩm định (LoD, %CV, Tuyến tính R², Đối đầu, Lão hóa 37°C) & Ảnh Gel/qPCR:";
+      gateButtonsHtml = `
+        <button class="btn btn-purple" onclick="openWorkbenchPanel('uploadqc')">📈 Tải Lên Số liệu Thẩm định & Ảnh Gel/qPCR → Tự Vẽ Đường chuẩn QC + Báo cáo Thẩm định & CAPA</button>
+        <button class="btn btn-outline" onclick="jumpToRequestEquipmentForValidation()">⚙️ Đăng ký Lịch Máy Đo Thẩm định Chủ lực (qPCR / Microplate)</button>
+        ${advanceBtnHtml}
+      `;
+    } else if (viewingGate === 4) {
+      document.getElementById("qcFormTitle").textContent = "[Gate 4 — Sản xuất Pilot] Tải số liệu đo độ đồng nhất liên lô trên 3 Lô Pilot (LOT-P01, P02, P03):";
+      gateButtonsHtml = `
+        <button class="btn btn-primary" onclick="openWorkbenchPanel('gate4')">🏭 AI Soạn Hồ sơ Chuyển giao Sản xuất Pilot (Master BMR • Tiêu chuẩn COA • Tờ HDSD IFU .docx)</button>
+        <button class="btn btn-purple" onclick="openWorkbenchPanel('uploadqc')">📊 Tải Số liệu Kiểm định Độ Đồng nhất 3 Lô Pilot Liên tiếp</button>
+        ${advanceBtnHtml}
+      `;
+    } else if (viewingGate === 5) {
+      gateButtonsHtml = `
+        <button class="btn btn-primary" onclick="runAiGate5DhfAudit()">🛡 AI Kiểm toán Toàn diện Hồ sơ Thiết kế ISO 13485 (DHF Gate 0→4) & Xuất Báo cáo Lưu hành (.docx)</button>
+      `;
+    }
+    document.getElementById("gsButtonsBar").innerHTML = gateButtonsHtml;
+
     document.getElementById("gateSummaryInput").value =
-      `Đã hoàn thành đầy đủ nội dung thực nghiệm và SOP của Gate ${curG} cho dự án ${p.project_id} (đạt chỉ tiêu độ tinh sạch và độ lặp lại), kính trình Trưởng phòng R&D phê duyệt mở khóa sang Gate ${nextG}.`;
+      `Đã hoàn thành đầy đủ hồ sơ bắt buộc và chỉ tiêu nghiệm thu của Gate ${curG} cho dự án ${p.project_id}, kính trình Trưởng phòng R&D phê duyệt mở khóa sang Gate ${nextG}.`;
 
     document.getElementById("pwKpis").innerHTML = (p.kpi_targets || []).map(k => `<li>${escapeHtml(k)}</li>`).join("");
     document.getElementById("pwSops").innerHTML = (p.sops || []).map(s => `<li>${escapeHtml(s)}</li>`).join("");
 
-    // Hiển thị danh sách file Word PR-02, Excel BM-LAB & Thư viện Ảnh Kết quả / Biểu đồ QC
-    const arts = p.artifacts || [];
+    // 4. Lọc Tài liệu, Ảnh & Nhật ký thực nghiệm theo đúng Gate đang chọn (hoặc xem gộp nếu bấm nút toggle!)
+    document.getElementById("btnToggleGateFilter").textContent = showAllGatesMode
+      ? `📚 Đang xem gộp tất cả các Gate (Bấm để chỉ lọc riêng Gate ${viewingGate})`
+      : `🔍 Đang lọc riêng hồ sơ của Gate ${viewingGate} (Bấm để xem gộp cả 6 Gate)`;
+
+    const allArts = p.artifacts || [];
+    const arts = showAllGatesMode ? allArts : allArts.filter(a => parseInt(a.gate_number, 10) === viewingGate);
     const docArts = arts.filter(a => !a.artifact_type.includes("IMAGE"));
     const imgArts = arts.filter(a => a.artifact_type.includes("IMAGE"));
 
     document.getElementById("pwArtifactsList").innerHTML = docArts.length ? `
       <table>
-        <thead><tr><th>Loại Hồ sơ ISO</th><th>Tên Tài liệu / Biểu mẫu</th><th>Người tạo</th><th>Tải về máy</th></tr></thead>
+        <thead><tr><th>Cổng</th><th>Loại Hồ sơ ISO</th><th>Tên Tài liệu / Biểu mẫu</th><th>Người tạo</th><th>Tải về máy</th></tr></thead>
         <tbody>
           ${docArts.map(a => `
             <tr>
+              <td><span class="st-badge st-PLANNED">Gate ${a.gate_number}</span></td>
               <td><span class="mono">${a.artifact_type}</span></td>
               <td><strong>${escapeHtml(a.title)}</strong></td>
               <td>${escapeHtml(a.author_name || a.author_id)}</td>
@@ -711,7 +881,7 @@
           `).join("")}
         </tbody>
       </table>
-    ` : "<em>Chưa có file Word đề cương `PR-02.docx` hoặc biểu mẫu Lab `BM-LAB.xlsx` nào được xuất. Hãy bấm nút số 1 hoặc số 2 trong Phòng Làm việc AI ở trên!</em>";
+    ` : `<em>Chưa có tệp tài liệu Word/Excel nào lưu riêng ở <b>Gate ${viewingGate}</b> (${allArts.length} tệp ở toàn dự án). Hãy sử dụng công cụ AI của Gate ${viewingGate} ở khung trên để khởi tạo!</em>`;
 
     document.getElementById("pwImagesGallery").innerHTML = imgArts.map(img => `
       <div class="img-card">
@@ -723,8 +893,9 @@
       </div>
     `).join("");
 
-    const logs = p.experiment_logs || [];
-    document.getElementById("pwLogCount").textContent = logs.length;
+    const allLogs = p.experiment_logs || [];
+    const logs = showAllGatesMode ? allLogs : allLogs.filter(l => parseInt(l.gate_number, 10) === viewingGate);
+    document.getElementById("pwLogCount").textContent = `${logs.length} ở Gate ${viewingGate} / Tổng ${allLogs.length}`;
     document.getElementById("pwLogsList").innerHTML = logs.length ? logs.map(l => `
       <div style="border:1px solid #e2e8f0; border-left:4px solid #6d28d9; border-radius:6px; padding:10px 12px; margin-bottom:9px; background:#faf5ff;">
         <div><strong>${l.log_id} — ${escapeHtml(l.batch_title)}</strong> <span class="mono">[Gate ${l.gate_number} | ${escapeHtml(l.sop_code)}]</span></div>
@@ -732,7 +903,7 @@
         <div style="margin:5px 0; color:#1e293b; white-space:pre-wrap; line-height:1.48;">${escapeHtml(l.result_summary)}</div>
         <div style="font-size:11.8px; color:#475569;"><b>📎 Hồ sơ / Ảnh đính kèm:</b> <span class="mono">${escapeHtml(l.evidence_file_ref)}</span> — Người thực hiện: ${escapeHtml(l.author_name || l.author_id)}</div>
       </div>
-    `).join("") : "<em>Chưa có nhật ký thử nghiệm nào.</em>";
+    `).join("") : `<em>Chưa có đợt nhật ký thử nghiệm nào ở <b>Gate ${viewingGate}</b> (bấm vào các ô Gate khác trên thanh tiến trình để xem nhật ký của từng cổng!).</em>`;
 
     const grants = p.allocated_resources || [];
     document.getElementById("pwGrantCount").textContent = grants.length;
@@ -860,6 +1031,7 @@
     fd.append("sop_code", sop_code);
     fd.append("batch_title", batch_title);
     fd.append("researcher_notes", researcher_notes);
+    fd.append("gate_override", String(viewingGate !== null ? viewingGate : selectedProject.current_gate));
     if (dFile) fd.append("data_file", dFile);
     if (iFile) fd.append("result_image", iFile);
 
@@ -894,6 +1066,79 @@
     } catch (e) {
       showAlert(e.message, true);
     }
+  }
+
+  async function runAiGate0Feasibility() {
+    if (!selectedProject) return;
+    const focus_notes = document.getElementById("g0NotesInput").value.trim();
+    try {
+      showAlert("Đang gọi Claude API phân tích tính khả thi Gate 0 & xuất báo cáo FM-01B (.docx)...");
+      const res = await apiFetch(`/api/projects/${selectedProject.project_id}/ai-gate0-feasibility`, {
+        method: "POST",
+        body: JSON.stringify({ focus_notes })
+      });
+      const box = document.getElementById("gateDocPreviewBox");
+      box.classList.remove("hidden");
+      box.innerHTML = `<div style="margin-bottom:8px;"><a class="btn btn-success" href="${res.download_url}" target="_blank">📥 Tải File Word Thẩm định Gate 0: ${escapeHtml(res.filename)}</a></div>` + escapeHtml(res.preview_markdown);
+      showAlert(res.message);
+      selectedProject = res.project;
+      renderSelectedProject(selectedProject);
+    } catch (e) {
+      showAlert(e.message, true);
+    }
+  }
+
+  async function runAiGate4Pilot() {
+    if (!selectedProject) return;
+    const focus_notes = document.getElementById("g4PilotInput").value.trim();
+    try {
+      showAlert("Đang gọi Claude API soạn Hồ sơ Chuyển giao 3 Lô Pilot (Master BMR, COA & HDSD IFU .docx)...");
+      const res = await apiFetch(`/api/projects/${selectedProject.project_id}/ai-gate4-pilot`, {
+        method: "POST",
+        body: JSON.stringify({ focus_notes })
+      });
+      const box = document.getElementById("gateDocPreviewBox");
+      box.classList.remove("hidden");
+      box.innerHTML = `<div style="margin-bottom:8px;"><a class="btn btn-success" href="${res.download_url}" target="_blank">📥 Tải Hồ sơ Chuyển giao Pilot Gate 4: ${escapeHtml(res.filename)}</a></div>` + escapeHtml(res.preview_markdown);
+      showAlert(res.message);
+      selectedProject = res.project;
+      renderSelectedProject(selectedProject);
+    } catch (e) {
+      showAlert(e.message, true);
+    }
+  }
+
+  async function runAiGate5DhfAudit() {
+    if (!selectedProject) return;
+    try {
+      showAlert("Đang gọi Claude API kiểm toán toàn bộ Hồ sơ Thiết kế (DHF Gate 0→4) & xuất báo cáo tổng kết (.docx)...");
+      const res = await apiFetch(`/api/projects/${selectedProject.project_id}/ai-gate5-dhf-audit`, {
+        method: "POST"
+      });
+      const box = document.getElementById("gateDocPreviewBox");
+      box.classList.remove("hidden");
+      box.innerHTML = `<div style="margin-bottom:8px;"><a class="btn btn-success" href="${res.download_url}" target="_blank">📥 Tải Báo cáo Kiểm toán DHF Gate 5: ${escapeHtml(res.filename)}</a></div>` + escapeHtml(res.preview_markdown);
+      showAlert(res.message);
+      selectedProject = res.project;
+      renderSelectedProject(selectedProject);
+    } catch (e) {
+      showAlert(e.message, true);
+    }
+  }
+
+  function jumpToRequestNasForProject() {
+    const pid = selectedProject ? selectedProject.project_id : "RD-2026-001";
+    const nas = selectedProject ? selectedProject.nas_folder_id : "NAS-PRJ-IVD-EXTR";
+    switchTab("queue");
+    document.getElementById("newTitle").value = `Xin cấp quyền truy cập thư mục ${nas} cho thành viên đề tài ${pid}`;
+    document.getElementById("newDesc").value = `Đề nghị cấp quyền đọc/ghi vào kho ${nas} trong 30 ngày để lưu trữ đề cương PR-02 và dữ liệu thực nghiệm của đề tài ${pid}.`;
+  }
+
+  function jumpToRequestEquipmentForValidation() {
+    const pid = selectedProject ? selectedProject.project_id : "ECR-2026-001";
+    switchTab("queue");
+    document.getElementById("newTitle").value = `Đăng ký sử dụng hệ thống Realtime PCR EQ-QPCR-01 thẩm định Gate 3 dự án ${pid}`;
+    document.getElementById("newDesc").value = `Đề nghị bố trí 1 máy EQ-QPCR-01 trong 4 ngày liên tục phục vụ chạy thẩm định giới hạn phát hiện LoD và độ lặp lại của dự án ${pid}.`;
   }
 
   function jumpToRequestResourceForProject() {

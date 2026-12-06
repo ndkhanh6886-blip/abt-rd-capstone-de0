@@ -20,11 +20,15 @@ from fastapi.staticfiles import StaticFiles
 
 from app.agent_engine import ABTRDAgentEngine, log_agent_trace, resolve_effective_llm_mode
 from app.rd_research_copilot import (
+    STAGE_GATE_BLUEPRINTS,
     analyze_lab_data_and_image,
     analyze_pcr_primers,
     create_fm01_template_bytes,
     generate_deep_protocol_pr02,
     generate_doe_worksheet_xlsx,
+    generate_gate0_feasibility_docx,
+    generate_gate4_pilot_transfer_docx,
+    generate_gate5_dhf_audit_docx,
     get_artifacts_root,
     parse_uploaded_fm01_xlsx,
 )
@@ -759,6 +763,7 @@ def create_app() -> FastAPI:
         rows = conn.execute("SELECT * FROM rd_projects ORDER BY updated_at DESC, project_id ASC").fetchall()
         return {
             "gate_definitions": GATE_NAMES,
+            "stage_gate_blueprints": STAGE_GATE_BLUEPRINTS,
             "projects": [_serialize_project(conn, r, current_user) for r in rows],
         }
 
@@ -941,6 +946,36 @@ def create_app() -> FastAPI:
         req_obj = CreateRDProjectRequest(**parsed)
         return create_rd_project(req_obj, current_user=current_user, conn=conn)
 
+    @app.post("/api/projects/{project_id}/ai-gate0-feasibility")
+    def ai_generate_gate0_feasibility(
+        project_id: str,
+        req: GenerateProtocolRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        proj_dict = _serialize_project(conn, p_row, current_user)
+        out_path, body_txt, meta = generate_gate0_feasibility_docx(
+            project=proj_dict, notes=req.focus_notes, author_name=current_user["full_name"], out_dir=get_artifacts_root()
+        )
+        ts = now_iso()
+        conn.execute(
+            "INSERT INTO rd_project_artifacts VALUES (?, ?, 0, 'FEASIBILITY_FM01B_DOCX', ?, ?, ?, ?, ?)",
+            (f"ART-{uuid.uuid4().hex[:8].upper()}", pid, f"[Gate 0] Thẩm định Tính khả thi ({out_path.name})", out_path.name, body_txt[:1500], current_user["user_id"], ts),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã xuất Báo cáo Thẩm định Khả thi Gate 0 ({out_path.name})!",
+            "download_url": f"/api/artifacts/{out_path.name}",
+            "filename": out_path.name,
+            "preview_markdown": body_txt,
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
     @app.post("/api/projects/{project_id}/ai-generate-protocol")
     def ai_generate_project_protocol(
         project_id: str,
@@ -952,6 +987,8 @@ def create_app() -> FastAPI:
         p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
         if not p_row:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        if int(p_row["current_gate"]) < 1:
+            raise HTTPException(status_code=400, detail="Cổng Gate 1 đang khóa! Dự án hiện ở Gate 0 — vui lòng trình Trưởng phòng phê duyệt mở khóa sang Gate 1 trước.")
         proj_dict = _serialize_project(conn, p_row, current_user)
 
         out_path, preview_md, sop_list, meta = generate_deep_protocol_pr02(
@@ -963,8 +1000,8 @@ def create_app() -> FastAPI:
         ts = now_iso()
         art_id = f"ART-{uuid.uuid4().hex[:8].upper()}"
         conn.execute(
-            "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, 'PROTOCOL_PR02_DOCX', ?, ?, ?, ?, ?)",
-            (art_id, pid, int(p_row["current_gate"]), f"Đề cương Chuyên sâu & Bộ SOP ({out_path.name})", out_path.name, preview_md[:1500], current_user["user_id"], ts),
+            "INSERT INTO rd_project_artifacts VALUES (?, ?, 1, 'PROTOCOL_PR02_DOCX', ?, ?, ?, ?, ?)",
+            (art_id, pid, f"[Gate 1] Đề cương Chuyên sâu & Bộ SOP ({out_path.name})", out_path.name, preview_md[:1500], current_user["user_id"], ts),
         )
         if sop_list:
             conn.execute("UPDATE rd_projects SET sops_json = ?, updated_at = ? WHERE project_id = ?", (json.dumps(sop_list, ensure_ascii=False), ts, pid))
@@ -1008,8 +1045,8 @@ def create_app() -> FastAPI:
         ts = now_iso()
         art_id = f"ART-{uuid.uuid4().hex[:8].upper()}"
         conn.execute(
-            "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, 'DOE_WORKSHEET_XLSX', ?, ?, ?, ?, ?)",
-            (art_id, pid, int(p_row["current_gate"]), f"Biểu mẫu Bố trí Thí nghiệm DoE ({out_path.name})", out_path.name, summary_txt, current_user["user_id"], ts),
+            "INSERT INTO rd_project_artifacts VALUES (?, ?, 2, 'DOE_WORKSHEET_XLSX', ?, ?, ?, ?, ?)",
+            (art_id, pid, f"[Gate 2] Biểu mẫu Bố trí Thí nghiệm DoE ({out_path.name})", out_path.name, summary_txt, current_user["user_id"], ts),
         )
         conn.commit()
 
@@ -1034,6 +1071,7 @@ def create_app() -> FastAPI:
         sop_code: str = Form(default="SOP-RD-01"),
         batch_title: str = Form(...),
         researcher_notes: str = Form(default=""),
+        gate_override: Optional[int] = Form(default=None),
         data_file: Optional[UploadFile] = File(default=None),
         result_image: Optional[UploadFile] = File(default=None),
         current_user: Dict[str, Any] = Depends(get_current_user),
@@ -1043,6 +1081,10 @@ def create_app() -> FastAPI:
         p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
         if not p_row:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        cur_g = int(p_row["current_gate"])
+        gate_no = int(gate_override) if gate_override is not None else cur_g
+        if gate_no > cur_g:
+            raise HTTPException(status_code=400, detail=f"Cổng Gate {gate_no} chưa được mở khóa (dự án đang ở Gate {cur_g})!")
         proj_dict = _serialize_project(conn, p_row, current_user)
 
         d_bytes = await data_file.read() if (data_file and data_file.filename) else None
@@ -1062,7 +1104,6 @@ def create_app() -> FastAPI:
             out_dir=get_artifacts_root(),
         )
         ts = now_iso()
-        gate_no = int(p_row["current_gate"])
 
         evidence_refs = []
         if res["saved_data_file"]:
@@ -1112,6 +1153,69 @@ def create_app() -> FastAPI:
         return {
             "message": f"Đã tính thống kê QC, lưu hình ảnh bằng chứng và hoàn tất phân tích chuyên môn AI cho lô '{batch_title}'!",
             "analysis": res,
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.post("/api/projects/{project_id}/ai-gate4-pilot")
+    def ai_generate_gate4_pilot(
+        project_id: str,
+        req: GenerateProtocolRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        if int(p_row["current_gate"]) < 4:
+            raise HTTPException(status_code=400, detail=f"Cổng Gate 4 đang khóa! Dự án hiện ở Gate {p_row['current_gate']} — cần hoàn tất thẩm định Gate 3 trước.")
+        proj_dict = _serialize_project(conn, p_row, current_user)
+        out_path, body_txt, meta = generate_gate4_pilot_transfer_docx(
+            project=proj_dict, pilot_notes=req.focus_notes, author_name=current_user["full_name"], out_dir=get_artifacts_root()
+        )
+        ts = now_iso()
+        conn.execute(
+            "INSERT INTO rd_project_artifacts VALUES (?, ?, 4, 'PILOT_BMR_COA_DOCX', ?, ?, ?, ?, ?)",
+            (f"ART-{uuid.uuid4().hex[:8].upper()}", pid, f"[Gate 4] Hồ sơ Chuyển giao Pilot BMR/COA/IFU ({out_path.name})", out_path.name, body_txt[:1500], current_user["user_id"], ts),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã xuất Hồ sơ Chuyển giao Sản xuất Pilot Gate 4 ({out_path.name})!",
+            "download_url": f"/api/artifacts/{out_path.name}",
+            "filename": out_path.name,
+            "preview_markdown": body_txt,
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.post("/api/projects/{project_id}/ai-gate5-dhf-audit")
+    def ai_generate_gate5_dhf(
+        project_id: str,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        if int(p_row["current_gate"]) < 5:
+            raise HTTPException(status_code=400, detail=f"Cổng Gate 5 đang khóa! Dự án hiện ở Gate {p_row['current_gate']} — cần hoàn tất 3 lô Pilot ở Gate 4 trước.")
+        proj_dict = _serialize_project(conn, p_row, current_user)
+        out_path, body_txt, meta = generate_gate5_dhf_audit_docx(
+            project=proj_dict, author_name=current_user["full_name"], out_dir=get_artifacts_root()
+        )
+        ts = now_iso()
+        conn.execute(
+            "INSERT INTO rd_project_artifacts VALUES (?, ?, 5, 'DHF_AUDIT_GATE5_DOCX', ?, ?, ?, ?, ?)",
+            (f"ART-{uuid.uuid4().hex[:8].upper()}", pid, f"[Gate 5] Báo cáo Kiểm toán Tổng thể DHF ({out_path.name})", out_path.name, body_txt[:1500], current_user["user_id"], ts),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã xuất Báo cáo Kiểm toán Hồ sơ Thiết kế Gate 5 ({out_path.name})!",
+            "download_url": f"/api/artifacts/{out_path.name}",
+            "filename": out_path.name,
+            "preview_markdown": body_txt,
             "project": _serialize_project(conn, updated, current_user),
         }
 
