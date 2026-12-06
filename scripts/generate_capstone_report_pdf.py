@@ -314,7 +314,7 @@ def generate_pdf():
         [C("<b>approvals</b>"), C("PK: approval_id; FK: ticket_id, approver_id"), C("decision (APPROVE | REJECT), approved_payload_sha256, is_valid (1=hiệu lực, 0=đã bị hủy do sửa payload sau duyệt).")],
         [C("<b>user_grants_and_allocations</b>"), C("PK: grant_id; UNIQUE: ticket_id"), C("beneficiary_user_id, target_id, quantity, approval_id, granted_at. Ràng buộc UNIQUE(ticket_id) chống cấp phát đúp ở tầng DB.")],
         [C("<b>idempotency_records</b>"), C("PK: idempotency_key"), C("operation, ticket_id, actor_id, response_json. Phục vụ trả lại đúng kết quả cũ khi client retry sau lỗi mạng.")],
-        [C("<b>rd_projects & rd_experiment_logs</b>"), C("PK: project_id, log_id"), C("Quản lý 6 đề tài nghiên cứu mới & cải tiến ECR theo 6 Cổng Stage-Gate (Gate 0..5), chỉ tiêu KPI, danh mục SOP và nhật ký đo lường/ảnh NAS; tự động tăng Cổng khi phiếu GATE-RELEASE-APPROVAL được duyệt thực thi.")],
+        [C("<b>rd_projects, rd_experiment_logs & rd_project_artifacts</b>"), C("PK: project_id, log_id, artifact_id"), C("Không gian làm việc R&D trung tâm dùng khóa Claude API phía Server: nạp FM-01 (.xlsx), xuất Đề cương chuyên sâu & SOP (PR-02 .docx), xuất biểu mẫu DoE (BM-LAB .xlsx), tải số liệu & ảnh Gel/qPCR vẽ biểu đồ QC + phân tích Claude Vision, kiểm định mồi SantaLucia và tự động nhảy Cổng Gate 0..5.")],
         [C("<b>agent_traces</b>"), C("PK: trace_id"), C("event_type, state_before, state_after, tools_called_json, policy_applied, approval_id, llm_mode, latency_ms, input_tokens, output_tokens, cost_usd.")],
     ]
     story.append(make_table(db_tbl, [3.8 * cm, 4.1 * cm, 9.5 * cm]))

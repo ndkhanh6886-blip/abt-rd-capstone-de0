@@ -204,6 +204,18 @@ def init_schema(conn: sqlite3.Connection):
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS rd_project_artifacts (
+            artifact_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id),
+            gate_number INTEGER NOT NULL,
+            artifact_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            summary_text TEXT,
+            author_id TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS agent_traces (
             trace_id TEXT PRIMARY KEY,
             ticket_id TEXT,

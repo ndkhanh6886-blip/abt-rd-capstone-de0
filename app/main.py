@@ -13,12 +13,21 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.agent_engine import ABTRDAgentEngine, log_agent_trace, resolve_effective_llm_mode
+from app.rd_research_copilot import (
+    analyze_lab_data_and_image,
+    analyze_pcr_primers,
+    create_fm01_template_bytes,
+    generate_deep_protocol_pr02,
+    generate_doe_worksheet_xlsx,
+    get_artifacts_root,
+    parse_uploaded_fm01_xlsx,
+)
 from app.db import (
     ROOT_DIR,
     compute_payload_hash,
@@ -37,7 +46,10 @@ from app.schemas import (
     CreateRDProjectRequest,
     CreateTicketRequest,
     ExecuteTicketRequest,
+    GenerateDoeWorksheetRequest,
+    GenerateProtocolRequest,
     LoginRequest,
+    PrimerCheckRequest,
     RequestGateAdvanceRequest,
     SupplementTicketRequest,
     UpdatePayloadRequest,
@@ -707,6 +719,14 @@ def create_app() -> FastAPI:
         ).fetchall()
         p["experiment_logs"] = [dict(x) for x in logs]
 
+        arts = conn.execute(
+            """SELECT a.*, u.full_name AS author_name
+               FROM rd_project_artifacts a LEFT JOIN users u ON a.author_id = u.user_id
+               WHERE a.project_id = ? ORDER BY a.created_at DESC""",
+            (pid,),
+        ).fetchall()
+        p["artifacts"] = [dict(a) for a in arts]
+
         like_pid = f"%{pid}%"
         grants = conn.execute(
             """SELECT g.*, a.name AS asset_name, a.unit
@@ -889,6 +909,226 @@ def create_app() -> FastAPI:
             "ticket": _serialize_ticket(conn, t_updated),
             "project": _serialize_project(conn, p_updated, current_user),
         }
+
+    # -------------------------------------------------------------------------
+    # R&D AI RESEARCH WORKBENCH (REPLACING DESKTOP IDE / CLAUDE DESKTOP VIA SERVER API KEY)
+    # -------------------------------------------------------------------------
+    @app.get("/api/templates/fm01.xlsx")
+    def download_fm01_template():
+        xlsx_bytes = create_fm01_template_bytes()
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="FM-01_De_Xuat_Nghien_Cuu_Mau_ABT.xlsx"'},
+        )
+
+    @app.get("/api/artifacts/{filename}")
+    def serve_project_artifact(filename: str):
+        safe_name = Path(filename).name
+        fpath = get_artifacts_root() / safe_name
+        if not fpath.exists():
+            raise HTTPException(status_code=404, detail="Không tìm thấy tệp hồ sơ nghiên cứu.")
+        return FileResponse(str(fpath), filename=safe_name)
+
+    @app.post("/api/projects/upload-fm01")
+    async def create_project_from_fm01_excel(
+        fm01_file: UploadFile = File(...),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        raw = await fm01_file.read()
+        parsed = parse_uploaded_fm01_xlsx(raw)
+        req_obj = CreateRDProjectRequest(**parsed)
+        return create_rd_project(req_obj, current_user=current_user, conn=conn)
+
+    @app.post("/api/projects/{project_id}/ai-generate-protocol")
+    def ai_generate_project_protocol(
+        project_id: str,
+        req: GenerateProtocolRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        proj_dict = _serialize_project(conn, p_row, current_user)
+
+        out_path, preview_md, sop_list, meta = generate_deep_protocol_pr02(
+            project=proj_dict,
+            focus_notes=req.focus_notes,
+            author_name=current_user["full_name"],
+            out_dir=get_artifacts_root(),
+        )
+        ts = now_iso()
+        art_id = f"ART-{uuid.uuid4().hex[:8].upper()}"
+        conn.execute(
+            "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, 'PROTOCOL_PR02_DOCX', ?, ?, ?, ?, ?)",
+            (art_id, pid, int(p_row["current_gate"]), f"Đề cương Chuyên sâu & Bộ SOP ({out_path.name})", out_path.name, preview_md[:1500], current_user["user_id"], ts),
+        )
+        if sop_list:
+            conn.execute("UPDATE rd_projects SET sops_json = ?, updated_at = ? WHERE project_id = ?", (json.dumps(sop_list, ensure_ascii=False), ts, pid))
+        conn.commit()
+
+        log_agent_trace(
+            conn, None, current_user["user_id"], "RD_COPILOT_PROTOCOL_PR02_GENERATED",
+            f"Gate {p_row['current_gate']}", f"Gate {p_row['current_gate']}",
+            [{"project_id": pid, "file": out_path.name}], "ISO_13485_DESIGN_PLANNING", None,
+            f"Đã soạn đề cương chuyên sâu PR-02 & {len(sop_list)} SOP cho {pid}",
+            meta["llm_mode"], meta["model_name"], 0.0, meta["input_tokens"], meta["output_tokens"], 0.0,
+        )
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Trợ lý AI Claude đã soạn xong Đề cương chuyên sâu & {len(sop_list)} SOP cho {pid} (file Word sẵn sàng tải về)!",
+            "download_url": f"/api/artifacts/{out_path.name}",
+            "filename": out_path.name,
+            "preview_markdown": preview_md,
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.post("/api/projects/{project_id}/ai-generate-doe")
+    def ai_generate_doe_lab_sheet(
+        project_id: str,
+        req: GenerateDoeWorksheetRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        proj_dict = _serialize_project(conn, p_row, current_user)
+
+        out_path, summary_txt, meta = generate_doe_worksheet_xlsx(
+            project=proj_dict,
+            experiment_goal=req.experiment_goal,
+            author_name=current_user["full_name"],
+            out_dir=get_artifacts_root(),
+        )
+        ts = now_iso()
+        art_id = f"ART-{uuid.uuid4().hex[:8].upper()}"
+        conn.execute(
+            "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, 'DOE_WORKSHEET_XLSX', ?, ?, ?, ?, ?)",
+            (art_id, pid, int(p_row["current_gate"]), f"Biểu mẫu Bố trí Thí nghiệm DoE ({out_path.name})", out_path.name, summary_txt, current_user["user_id"], ts),
+        )
+        conn.commit()
+
+        log_agent_trace(
+            conn, None, current_user["user_id"], "RD_COPILOT_DOE_XLSX_GENERATED",
+            f"Gate {p_row['current_gate']}", f"Gate {p_row['current_gate']}",
+            [{"project_id": pid, "file": out_path.name}], "ISO_13485_DESIGN_INPUT", None,
+            summary_txt[:300], meta["llm_mode"], meta["model_name"], 0.0, meta["input_tokens"], meta["output_tokens"], 0.0,
+        )
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã sinh Biểu mẫu Ghi chép Phòng Lab {out_path.name} — bạn có thể tải về máy mang vào phòng thí nghiệm!",
+            "download_url": f"/api/artifacts/{out_path.name}",
+            "filename": out_path.name,
+            "summary": summary_txt,
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.post("/api/projects/{project_id}/upload-lab-results")
+    async def upload_and_analyze_lab_results(
+        project_id: str,
+        sop_code: str = Form(default="SOP-RD-01"),
+        batch_title: str = Form(...),
+        researcher_notes: str = Form(default=""),
+        data_file: Optional[UploadFile] = File(default=None),
+        result_image: Optional[UploadFile] = File(default=None),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        proj_dict = _serialize_project(conn, p_row, current_user)
+
+        d_bytes = await data_file.read() if (data_file and data_file.filename) else None
+        d_name = data_file.filename if (data_file and data_file.filename) else None
+        i_bytes = await result_image.read() if (result_image and result_image.filename) else None
+        i_name = result_image.filename if (result_image and result_image.filename) else None
+
+        res = analyze_lab_data_and_image(
+            project=proj_dict,
+            sop_code=sop_code,
+            batch_title=batch_title,
+            researcher_notes=researcher_notes,
+            data_bytes=d_bytes,
+            data_filename=d_name,
+            image_bytes=i_bytes,
+            image_filename=i_name,
+            out_dir=get_artifacts_root(),
+        )
+        ts = now_iso()
+        gate_no = int(p_row["current_gate"])
+
+        evidence_refs = []
+        if res["saved_data_file"]:
+            evidence_refs.append(res["saved_data_file"])
+            conn.execute(
+                "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, 'RAW_DATA_FILE', ?, ?, ?, ?, ?)",
+                (f"ART-{uuid.uuid4().hex[:8].upper()}", pid, gate_no, f"Dữ liệu thô: {batch_title}", res["saved_data_file"], res["metrics_short"], current_user["user_id"], ts),
+            )
+        if res["saved_image_file"]:
+            evidence_refs.append(res["saved_image_file"])
+            conn.execute(
+                "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, 'RESULT_IMAGE', ?, ?, ?, ?, ?)",
+                (f"ART-{uuid.uuid4().hex[:8].upper()}", pid, gate_no, f"Ảnh kết quả Gel/qPCR: {batch_title}", res["saved_image_file"], researcher_notes[:200], current_user["user_id"], ts),
+            )
+        if res["saved_chart_file"]:
+            evidence_refs.append(res["saved_chart_file"])
+            conn.execute(
+                "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, 'QC_CHART_IMAGE', ?, ?, ?, ?, ?)",
+                (f"ART-{uuid.uuid4().hex[:8].upper()}", pid, gate_no, f"Biểu đồ Thống kê QC tự động: {batch_title}", res["saved_chart_file"], res["metrics_short"], current_user["user_id"], ts),
+            )
+
+        cnt = conn.execute("SELECT COUNT(*) FROM rd_experiment_logs").fetchone()[0] + 1
+        log_id = f"LOG-{cnt:04d}"
+        while conn.execute("SELECT 1 FROM rd_experiment_logs WHERE log_id = ?", (log_id,)).fetchone():
+            cnt += 1
+            log_id = f"LOG-{cnt:04d}"
+
+        conn.execute(
+            "INSERT INTO rd_experiment_logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                log_id,
+                pid,
+                current_user["user_id"],
+                gate_no,
+                sop_code,
+                batch_title,
+                res["ai_analysis_vi"],
+                res["metrics_short"],
+                " | ".join(evidence_refs) if evidence_refs else "Ghi nhận trực tiếp trên hệ thống",
+                ts,
+            ),
+        )
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã tính thống kê QC, lưu hình ảnh bằng chứng và hoàn tất phân tích chuyên môn AI cho lô '{batch_title}'!",
+            "analysis": res,
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.post("/api/tools/primer-qc")
+    def run_primer_biophysics_qc(
+        req: PrimerCheckRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+    ):
+        try:
+            return analyze_pcr_primers(
+                forward_seq=req.forward_seq,
+                reverse_seq=req.reverse_seq,
+                probe_seq=req.probe_seq,
+                target_description=req.target_description,
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
 
     @app.post("/api/admin/reset")
     def reset_demo_database(current_user: Dict[str, Any] = Depends(get_current_user)):

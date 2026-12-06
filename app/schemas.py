@@ -123,3 +123,19 @@ class CreateExperimentLogRequest(BaseModel):
 class RequestGateAdvanceRequest(BaseModel):
     achievement_summary: str = Field(..., min_length=10, max_length=2000)
 
+
+class GenerateProtocolRequest(BaseModel):
+    focus_notes: str = Field(default="", max_length=2000)
+
+
+class GenerateDoeWorksheetRequest(BaseModel):
+    experiment_goal: str = Field(..., min_length=5, max_length=1000)
+
+
+class PrimerCheckRequest(BaseModel):
+    forward_seq: str = Field(..., min_length=12, max_length=80)
+    reverse_seq: str = Field(..., min_length=12, max_length=80)
+    probe_seq: str = Field(default="", max_length=80)
+    target_description: str = Field(default="Mục tiêu khuếch đại PCR/qPCR", max_length=300)
+
+

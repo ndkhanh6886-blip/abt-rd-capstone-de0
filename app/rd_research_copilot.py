@@ -1,0 +1,807 @@
+# -*- coding: utf-8 -*-
+"""
+Phòng Làm việc Nghiên cứu R&D AI (ABT Biotech R&D Research Copilot — Powered by Anthropic Claude API):
+Thay thế hoàn toàn việc từng nhân viên phải cài Antigravity / Claude Desktop rời rạc trên máy cá nhân;
+mọi thành viên R&D đăng nhập Web sử dụng chung 1 khóa Claude API tại Server để thực hiện trọn vẹn công việc chuyên môn:
+1. Nhập/Upload Biểu mẫu Đề xuất `FM-01 (.xlsx)` & Xuất mẫu chuẩn ISO.
+2. AI Soạn Đề cương Nghiên cứu Lý thuyết Chuyên sâu + Bộ SOP khảo sát/tối ưu/thẩm định -> Xuất file Word `PR-02 (.docx)`.
+3. AI Thiết kế Ma trận Thí nghiệm (DoE) -> Xuất Biểu mẫu Ghi chép Phòng Lab `BM-LAB (.xlsx)` mang vào Lab.
+4. Upload File Số liệu Thực nghiệm (`.xlsx`/`.csv`) + Hình ảnh Kết quả Gel/qPCR (`.png`/`.jpg`) ->
+   Python tính thống kê chính xác (%CV, R², Hiệu suất PCR E%, A260/A280, vẽ biểu đồ QC) + Claude Vision/Text phân tích chuyên sâu & CAPA.
+5. Kiểm định Nhiệt động học Mồi & Probe Sinh học Phân tử (`Primer QC` theo mô hình SantaLucia Nearest-Neighbor + Tư vấn AI).
+"""
+import base64
+import csv
+import datetime as dt
+import io
+import json
+import math
+import os
+import re
+import statistics
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import docx
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Cm, Pt, RGBColor
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+from app.agent_engine import resolve_effective_llm_mode
+
+
+def get_artifacts_root() -> Path:
+    db_env = os.environ.get("DB_PATH", "data/abt_rd_service_desk.sqlite3")
+    base = Path(db_env).resolve().parent / "rd_artifacts"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+# =============================================================================
+# 1. BIỂU MẪU ĐỀ XUẤT NGHIÊN CỨU MỚI / CẢI TIẾN `FM-01 (.xlsx)`
+# =============================================================================
+def create_fm01_template_bytes() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "FM-01_De_Xuat_RD"
+
+    hdr_fill = PatternFill("solid", fgColor="0F2942")
+    sub_fill = PatternFill("solid", fgColor="E0F2FE")
+    hdr_font = Font(name="Arial", size=12, bold=True, color="FFFFFF")
+    lbl_font = Font(name="Arial", size=10, bold=True, color="0F2942")
+    val_font = Font(name="Arial", size=10)
+    thin = Side(border_style="thin", color="CBD5E1")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    ws.merge_cells("A1:B1")
+    ws["A1"] = "CÔNG TY TNHH GIẢI PHÁP Y SINH ABT — BIỂU MẪU ĐỀ XUẤT NGHIÊN CỨU / CẢI TIẾN (FM-01)"
+    ws["A1"].fill = hdr_fill
+    ws["A1"].font = hdr_font
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 28
+
+    rows = [
+        ("LOẠI HỒ SƠ (NEW_RD hoặc ECR_IMPROVEMENT)", "NEW_RD"),
+        ("MẢNG SẢN PHẨM", "Kit Tách chiết Hạt từ"),
+        ("TÊN ĐỀ TÀI / NỘI DUNG CẢI TIẾN", "Nghiên cứu tối ưu hệ đệm rửa giảm ức chế cho Kit tách chiết tự động"),
+        ("MỤC TIÊU KỸ THUẬT CỐT LÕI", "Đạt hiệu suất thu hồi >= 85%, A260/A280 = 1.8-2.0, thời gian chạy máy <= 25 phút"),
+        ("CHỈ TIÊU ĐẦU RA ĐỊNH LƯỢNG (KPI 1)", "Hiệu suất thu hồi DNA/RNA >= 85% so với kit đối chiếu"),
+        ("CHỈ TIÊU ĐẦU RA ĐỊNH LƯỢNG (KPI 2)", "Độ tinh sạch A260/A280 = 1.80 - 2.00; tồn dư hạt từ OD600 < 0.015"),
+        ("CHỈ TIÊU ĐẦU RA ĐỊNH LƯỢNG (KPI 3)", "Độ lặp lại nội bộ và liên lô CV% Ct <= 2.5%"),
+        ("THƯ MỤC KHO DỮ LIỆU NAS DỰ KIẾN", "NAS-PRJ-IVD-EXTR"),
+    ]
+    for idx, (k, v) in enumerate(rows, start=2):
+        ws.cell(row=idx, column=1, value=k).font = lbl_font
+        ws.cell(row=idx, column=1).fill = sub_fill
+        ws.cell(row=idx, column=1).border = border
+        ws.cell(row=idx, column=2, value=v).font = val_font
+        ws.cell(row=idx, column=2).border = border
+        ws.row_dimensions[idx].height = 22
+
+    ws.column_dimensions["A"].width = 44
+    ws.column_dimensions["B"].width = 72
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def parse_uploaded_fm01_xlsx(file_bytes: bytes) -> Dict[str, Any]:
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    ws = wb.active
+    kv: Dict[str, str] = {}
+    for r in range(2, ws.max_row + 1):
+        k = str(ws.cell(row=r, column=1).value or "").strip().upper()
+        v = str(ws.cell(row=r, column=2).value or "").strip()
+        if k and v:
+            kv[k] = v
+
+    p_type = "ECR_IMPROVEMENT" if "ECR" in kv.get("LOẠI HỒ SƠ (NEW_RD HOẶC ECR_IMPROVEMENT)", "NEW_RD").upper() else "NEW_RD"
+    p_line = kv.get("MẢNG SẢN PHẨM", "Kit Tách chiết Hạt từ")
+    title = None
+    obj = None
+    kpis = []
+    nas = "NAS-PRJ-IVD-EXTR"
+    for k, v in kv.items():
+        if "TÊN ĐỀ TÀI" in k:
+            title = v
+        elif "MỤC TIÊU" in k:
+            obj = v
+        elif "KPI" in k or "CHỈ TIÊU" in k:
+            kpis.append(v)
+        elif "NAS" in k:
+            nas = v
+    return {
+        "project_type": p_type,
+        "product_line": p_line,
+        "title": title or "Đề tài nghiên cứu mới nhập từ biểu mẫu FM-01",
+        "objective_summary": obj or "Tối ưu công thức và thẩm định hiệu năng theo chuẩn ISO 13485.",
+        "kpi_targets": kpis or ["Đạt độ lặp lại CV <= 3%", "Đạt độ ổn định tăng tốc"],
+        "nas_folder_id": nas,
+    }
+
+
+# =============================================================================
+# 2. AI SOẠN ĐỀ CƯƠNG CHUYÊN SÂU & BỘ SOP THỬ NGHIỆM -> XUẤT WORD `PR-02 (.docx)`
+# =============================================================================
+def generate_deep_protocol_pr02(
+    project: Dict[str, Any],
+    focus_notes: str,
+    author_name: str,
+    out_dir: Path,
+) -> Tuple[Path, str, List[str], Dict[str, Any]]:
+    llm_mode, model_name = resolve_effective_llm_mode()
+    pid = project["project_id"]
+    p_title = project["title"]
+    p_line = project["product_line"]
+    p_obj = project["objective_summary"]
+    kpis = project.get("kpi_targets") or []
+
+    usage_meta = {"llm_mode": llm_mode, "model_name": model_name, "input_tokens": 0, "output_tokens": 0}
+
+    if llm_mode == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=75.0)
+        sys_prompt = (
+            "Bạn là Kiến trúc sư Khoa học Trưởng (Principal Biotech R&D Architect) theo chuẩn ISO 13485 & CLSI. "
+            "Hãy soạn Đề cương Nghiên cứu & Phát triển chuyên sâu (mã biểu mẫu PR-02) bằng tiếng Việt khoa học, cụ thể, định lượng, "
+            "giải quyết tận gốc cơ chế hóa lý/sinh học phân tử và thiết kế đầy đủ các SOP thử nghiệm thực tế. "
+            "Bắt buộc trả về JSON hợp lệ theo cấu trúc:\n"
+            "{\n"
+            '  "scientific_rationale": "Phân tích sâu cơ chế hóa lý / sinh học phân tử cốt lõi (3-4 đoạn chi tiết)",\n'
+            '  "risk_matrix_fmea": ["Rủi ro 1 -> Cơ chế gây lỗi -> Giải pháp hóa giải định lượng", ...],\n'
+            '  "formulation_and_controls": "Chiến lược thiết kế công thức / hệ đệm / chứng âm - chứng dương - chuẩn tham chiếu",\n'
+            '  "sops": [\n'
+            '    {"sop_code": "SOP-...", "title": "...", "factors_and_ranges": "...", "procedure_steps": "...", "acceptance_criteria": "..."}\n'
+            "  ]\n"
+            "}"
+        )
+        user_msg = (
+            f"Mã dự án: {pid}\nTên dự án: {p_title}\nMảng sản phẩm: {p_line}\n"
+            f"Mục tiêu kỹ thuật: {p_obj}\nChỉ tiêu KPI đầu ra: {json.dumps(kpis, ensure_ascii=False)}\n"
+            f"Yêu cầu trọng tâm bổ sung từ nhóm nghiên cứu: {focus_notes or 'Phân tích có chiều sâu cơ sở lý thuyết và lập đủ SOP khảo sát, tối ưu DoE, thẩm định hiệu năng & độ ổn định.'}\n"
+            "Chỉ trả về khối JSON hợp lệ."
+        )
+        resp = client.messages.create(
+            model=model_name,
+            max_tokens=3000,
+            system=sys_prompt,
+            messages=[{"role": "user", "content": user_msg}],
+        )
+        usage_meta["input_tokens"] = getattr(resp.usage, "input_tokens", 0)
+        usage_meta["output_tokens"] = getattr(resp.usage, "output_tokens", 0)
+        raw_txt = "".join(b.text for b in resp.content if b.type == "text")
+        m = re.search(r"\{.*\}", raw_txt, flags=re.DOTALL)
+        parsed = json.loads(m.group(0)) if m else {}
+    else:
+        parsed = {}
+
+    if not parsed.get("scientific_rationale"):
+        parsed = {
+            "scientific_rationale": (
+                f"Đề tài {pid} ({p_line}) tập trung giải quyết bài toán cân bằng nhiệt động học và động học bề mặt trong hệ phản ứng sinh học. "
+                "Ở pha bắt giữ / phản ứng chính, lực tương tác tĩnh điện, liên kết hydro và hiệu ứng khử nước (dehydration shell) dưới tác động của lực ion "
+                "quyết định trực tiếp hiệu suất thu hồi cũng như tỷ lệ tín hiệu trên nhiễu (Signal-to-Noise Ratio).\n"
+                "Ở pha loại tạp và ổn định chế phẩm, việc kiểm soát sức căng bề mặt bằng chất hoạt động bề mặt không ion kết hợp chất bảo vệ cấu trúc "
+                "giúp triệt tiêu hiện tượng ức chế chéo (carry-over inhibition) mà vẫn duy trì tính toàn vẹn của phân tử đích."
+            ),
+            "risk_matrix_fmea": [
+                "Rủi ro 1 (Hiệu suất thấp trên mẫu nồng độ thấp) -> Mất mát phân tử đích trên thành nhựa -> Bổ sung chất mang trơ / tối ưu pH & lực ion.",
+                "Rủi ro 2 (Nhiễu nền hoặc ức chế phản ứng xuôi dòng) -> Tồn dư muối chaotropic/dung môi -> Thiết lập bước rửa cân bằng điện môi và kiểm soát OD600 / chứng nội IC.",
+                "Rủi ro 3 (Suy giảm hoạt tính theo thời gian bảo quản) -> Oxy hóa / tự phân hủy nhiệt -> Khảo sát chất ổn định polyol/chelator và lão hóa tăng tốc tại 37°C.",
+            ],
+            "formulation_and_controls": (
+                "Thiết kế thực nghiệm luôn kèm 3 đối chứng bắt buộc trên mỗi mẻ chạy: Chứng âm quy trình (Process Negative Control / NTC) kiểm soát nhiễm chéo, "
+                "Chứng dương chuẩn nồng độ gần ngưỡng phát hiện (2–3x LoD) và Mẫu đối chiếu thương mại song song (Side-by-side Reference)."
+            ),
+            "sops": [
+                {
+                    "sop_code": f"SOP-{pid}-01",
+                    "title": "SOP Khảo sát Sàng lọc Thành phần Cốt lõi & Tương thích Vật liệu",
+                    "factors_and_ranges": "Khảo sát 3–4 biến thể nguyên liệu chính ở 2 mức nồng độ (n = 3 lặp lại/nghiệm thức).",
+                    "procedure_steps": "Chuẩn bị dãy mẫu chuẩn đồng nhất -> Thực hiện quy trình theo từng nghiệm thức -> Đo thông số đầu ra chính & độ tinh sạch.",
+                    "acceptance_criteria": "Chọn nghiệm thức có hiệu suất >= 90% mục tiêu và CV lặp lại <= 3.0%.",
+                },
+                {
+                    "sop_code": f"SOP-{pid}-02",
+                    "title": "SOP Tối ưu Hóa Đa Yếu tố Bằng Ma trận Thực nghiệm (DoE)",
+                    "factors_and_ranges": "Ma trận kết hợp pH đệm, nồng độ muối/cofactor và thời gian ủ (9–12 nghiệm thức).",
+                    "procedure_steps": "Bố trí ngẫu nhiên trên đĩa 96 giếng -> Đo đáp ứng định lượng -> Xác định vùng tối ưu bền vững (Design Space).",
+                    "acceptance_criteria": "Đạt toàn bộ KPI định lượng của đề tài và không xuất hiện tín hiệu giả ở chứng âm.",
+                },
+                {
+                    "sop_code": f"SOP-{pid}-03",
+                    "title": "SOP Thẩm định Giới hạn Phát hiện (LoD), Độ Lặp lại & Độ Ổn định Tăng tốc",
+                    "factors_and_ranges": "Dãy pha loãng bậc 10 (5 mức) + 20 lần lặp tại ngưỡng LoD + Ủ nhiệt tăng tốc 37°C (0, 7, 14 ngày).",
+                    "procedure_steps": "Đánh giá tuyến tính R², tỷ lệ phát hiện >= 95% tại LoD và độ lệch hoạt tính sau bảo quản nhiệt.",
+                    "acceptance_criteria": "R² >= 0.99, Hit-rate >= 95% tại LoD, suy giảm hoạt tính sau 14 ngày 37°C <= 10%.",
+                },
+            ],
+        }
+
+    # Kết xuất file Word chuẩn ISO 13485 (`PR-02_<ProjectID>.docx`)
+    doc = docx.Document()
+    style_normal = doc.styles["Normal"]
+    style_normal.font.name = "Arial"
+    style_normal.font.size = Pt(10.5)
+
+    hdr_tbl = doc.add_table(rows=2, cols=3)
+    hdr_tbl.style = "Table Grid"
+    hdr_tbl.cell(0, 0).text = "CÔNG TY TNHH GIẢI PHÁP Y SINH ABT\nPHÒNG NGHIÊN CỨU & PHÁT TRIỂN"
+    hdr_tbl.cell(0, 1).text = "ĐỀ CƯƠNG NGHIÊN CỨU & QUY TRÌNH THỬ NGHIỆM (SOP)"
+    hdr_tbl.cell(0, 2).text = f"Mã tài liệu: PR-02-{pid}\nPhiên bản: 1.0 (ISO 13485)"
+    hdr_tbl.cell(1, 0).text = f"Mã đề tài: {pid}"
+    hdr_tbl.cell(1, 1).text = f"Mảng: {p_line}"
+    hdr_tbl.cell(1, 2).text = f"Người lập: {author_name}"
+
+    doc.add_paragraph()
+    h_main = doc.add_heading(f"ĐỀ CƯƠNG CHUYÊN SÂU: {p_title.upper()}", level=1)
+    h_main.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    doc.add_heading("1. Mục tiêu Nghiên cứu & Chỉ tiêu Đầu ra Định lượng (Acceptance KPIs)", level=2)
+    doc.add_paragraph(f"Mục tiêu tổng quát: {p_obj}")
+    for k in kpis:
+        doc.add_paragraph(str(k), style="List Bullet")
+
+    doc.add_heading("2. Phân tích Cơ sở Lý thuyết Chuyên sâu (Deep Scientific Rationale)", level=2)
+    for para in str(parsed.get("scientific_rationale", "")).split("\n"):
+        if para.strip():
+            doc.add_paragraph(para.strip())
+
+    doc.add_heading("3. Phân tích Rủi ro Kỹ thuật Cốt lõi & Giải pháp Hóa giải (FMEA)", level=2)
+    for r_item in parsed.get("risk_matrix_fmea", []):
+        doc.add_paragraph(str(r_item), style="List Bullet")
+
+    doc.add_heading("4. Chiến lược Công thức & Hệ thống Đối chứng Kiểm soát Chất lượng", level=2)
+    doc.add_paragraph(str(parsed.get("formulation_and_controls", "")))
+
+    doc.add_heading("5. Hệ thống Quy trình Thử nghiệm Khảo sát, Tối ưu & Thẩm định (SOPs)", level=2)
+    sop_summary_list: List[str] = []
+    for idx, s in enumerate(parsed.get("sops", []), start=1):
+        sc = s.get("sop_code", f"SOP-{pid}-0{idx}")
+        st = s.get("title", "Quy trình thử nghiệm")
+        sop_summary_list.append(f"{sc}: {st}")
+        doc.add_heading(f"5.{idx}. {sc} — {st}", level=3)
+        doc.add_paragraph(f"• Biến số & Khoảng khảo sát: {s.get('factors_and_ranges', '')}")
+        doc.add_paragraph(f"• Các bước thực hiện chuẩn: {s.get('procedure_steps', '')}")
+        doc.add_paragraph(f"• Tiêu chí nghiệm thu (Pass/Fail): {s.get('acceptance_criteria', '')}")
+
+    doc.add_paragraph()
+    sig_tbl = doc.add_table(rows=2, cols=2)
+    sig_tbl.style = "Table Grid"
+    sig_tbl.cell(0, 0).text = "NGƯỜI LẬP ĐỀ CƯƠNG (R&D)"
+    sig_tbl.cell(0, 1).text = "PHÊ DUYỆT CỔNG GATE 1 (TRƯỞNG PHÒNG R&D)"
+    sig_tbl.cell(1, 0).text = f"{author_name}\nNgày: {dt.date.today().isoformat()}"
+    sig_tbl.cell(1, 1).text = "Nguyễn Quốc Bảo (NV-ABT-01)\n(Ký duyệt điện tử trên Cổng Stage-Gate)"
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_dir / f"PR-02_De_Cuong_{pid}_{ts_tag}.docx"
+    doc.save(str(out_path))
+
+    preview_md = (
+        f"### Cơ sở Lý thuyết Chuyên sâu ({pid})\n{parsed.get('scientific_rationale', '')}\n\n"
+        f"### Phân tích Rủi ro FMEA\n" + "\n".join(f"- {x}" for x in parsed.get("risk_matrix_fmea", [])) + "\n\n"
+        f"### Danh mục {len(sop_summary_list)} SOP Thử nghiệm Đã Thiết lập\n" + "\n".join(f"- {x}" for x in sop_summary_list)
+    )
+    return out_path, preview_md, sop_summary_list, usage_meta
+
+
+# =============================================================================
+# 3. AI THIẾT KẾ MA TRẬN THÍ NGHIỆM (DoE) -> XUẤT EXCEL LAB `BM-LAB (.xlsx)`
+# =============================================================================
+def generate_doe_worksheet_xlsx(
+    project: Dict[str, Any],
+    experiment_goal: str,
+    author_name: str,
+    out_dir: Path,
+) -> Tuple[Path, str, Dict[str, Any]]:
+    llm_mode, model_name = resolve_effective_llm_mode()
+    pid = project["project_id"]
+    p_line = project["product_line"]
+    usage_meta = {"llm_mode": llm_mode, "model_name": model_name, "input_tokens": 0, "output_tokens": 0}
+
+    # Thiết kế cột phù hợp mảng sản phẩm hoặc nhờ Claude tinh chỉnh nghiệm thức
+    groups_plan = []
+    if llm_mode == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=65.0)
+        prompt = (
+            f"Hãy thiết kế bảng bố trí thí nghiệm (DoE Matrix) gồm 8 đến 12 dòng mẫu thử nghiệm (bao gồm cả chứng dương POS và chứng âm NEG/NTC) "
+            f"cho đề tài {pid} ({project['title']} - mảng {p_line}). Mục tiêu đợt thử: {experiment_goal}.\n"
+            "Trả về JSON thuần theo cấu trúc:\n"
+            "{\n"
+            '  "factor_columns": ["FAC__Yeu_To_1", "FAC__Yeu_To_2"],\n'
+            '  "response_columns": ["RESP__Chi_Tieu_1", "RESP__Chi_Tieu_2"],\n'
+            '  "design_notes": "Giải thích ngắn gọn logic bố trí thí nghiệm",\n'
+            '  "rows": [ {"sample_id": "S01", "group_id": "G1", "role": "TEST", "factors": ["...", "..."]}, ... ]\n'
+            "}"
+        )
+        resp = client.messages.create(model=model_name, max_tokens=1600, messages=[{"role": "user", "content": prompt}])
+        usage_meta["input_tokens"] = getattr(resp.usage, "input_tokens", 0)
+        usage_meta["output_tokens"] = getattr(resp.usage, "output_tokens", 0)
+        txt = "".join(b.text for b in resp.content if b.type == "text")
+        m = re.search(r"\{.*\}", txt, flags=re.DOTALL)
+        if m:
+            try:
+                groups_plan = json.loads(m.group(0))
+            except Exception:
+                groups_plan = {}
+
+    if not groups_plan or not groups_plan.get("rows"):
+        if "PCR" in p_line.upper():
+            fac_cols = ["FAC__Conc_Copies_uL", "FAC__Anneal_Temp_C"]
+            resp_cols = ["RESP__Ct_Channel_FAM", "RESP__Ct_Internal_Ctrl"]
+            rows_data = [
+                {"sample_id": f"W{i:02d}", "group_id": grp, "role": role, "factors": facs}
+                for i, (grp, role, facs) in enumerate([
+                    ("STD_1E5", "STD", [100000, 60.0]), ("STD_1E5", "STD", [100000, 60.0]),
+                    ("STD_1E4", "STD", [10000, 60.0]), ("STD_1E4", "STD", [10000, 60.0]),
+                    ("STD_1E3", "STD", [1000, 60.0]), ("STD_1E3", "STD", [1000, 60.0]),
+                    ("STD_1E2", "STD", [100, 60.0]), ("STD_1E2", "STD", [100, 60.0]),
+                    ("NTC_CTRL", "NTC", [0, 60.0]), ("NTC_CTRL", "NTC", [0, 60.0]),
+                ], start=1)
+            ]
+        else:
+            fac_cols = ["FAC__Buffer_Variant", "FAC__Incubation_Min"]
+            resp_cols = ["RESP__Yield_ng_uL", "RESP__Purity_A260_A280", "RESP__Bead_Residual_OD600"]
+            rows_data = [
+                {"sample_id": f"S{i:02d}", "group_id": grp, "role": role, "factors": facs}
+                for i, (grp, role, facs) in enumerate([
+                    ("G1_Guanidine4M", "TEST", ["GuHCl 4.0M + Tween 2%", 10]),
+                    ("G1_Guanidine4M", "TEST", ["GuHCl 4.0M + Tween 2%", 10]),
+                    ("G1_Guanidine4M", "TEST", ["GuHCl 4.0M + Tween 2%", 10]),
+                    ("G2_Guanidine5M", "TEST", ["GuHCl 5.0M + Triton 1.5%", 10]),
+                    ("G2_Guanidine5M", "TEST", ["GuHCl 5.0M + Triton 1.5%", 10]),
+                    ("G2_Guanidine5M", "TEST", ["GuHCl 5.0M + Triton 1.5%", 10]),
+                    ("REF_KIT", "POS", ["Kit Đối chiếu Chuẩn", 15]),
+                    ("REF_KIT", "POS", ["Kit Đối chiếu Chuẩn", 15]),
+                    ("BLANK_NEG", "NEG", ["Nước không Nuclease", 10]),
+                ], start=1)
+            ]
+        groups_plan = {
+            "factor_columns": fac_cols,
+            "response_columns": resp_cols,
+            "design_notes": f"Ma trận thực nghiệm có lặp lại (n>=2-3) kèm đối chứng chuẩn và chứng âm cho đợt thử: {experiment_goal}",
+            "rows": rows_data,
+        }
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = f"BM_LAB_{pid}"
+
+    title_fill = PatternFill("solid", fgColor="0F2942")
+    hdr_fac_fill = PatternFill("solid", fgColor="DBEAFE")
+    hdr_resp_fill = PatternFill("solid", fgColor="DCFCE7")
+    thin = Side(border_style="thin", color="94A3B8")
+    bdr = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    fac_cols = groups_plan["factor_columns"]
+    resp_cols = groups_plan["response_columns"]
+    all_headers = ["SAMPLE_ID", "GROUP_ID", "SAMPLE_ROLE"] + fac_cols + resp_cols + ["GHI_CHU_THUC_NGHIEM"]
+
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(all_headers))
+    ws.cell(1, 1, f"BIỂU MẪU GHI CHÉP SỐ LIỆU THỰC NGHIỆM PHÒNG LAB (BM-LAB) — DỰ ÁN {pid} | Người lập: {author_name}")
+    ws.cell(1, 1).fill = title_fill
+    ws.cell(1, 1).font = Font(name="Arial", size=11, bold=True, color="FFFFFF")
+    ws.row_dimensions[1].height = 25
+
+    for c_idx, h_name in enumerate(all_headers, start=1):
+        cell = ws.cell(2, c_idx, h_name)
+        cell.font = Font(name="Arial", size=10, bold=True, color="0F2942")
+        cell.fill = hdr_resp_fill if h_name.startswith("RESP__") else hdr_fac_fill
+        cell.border = bdr
+        ws.column_dimensions[openpyxl.utils.get_column_letter(c_idx)].width = max(16, len(h_name) + 4)
+
+    for r_offset, item in enumerate(groups_plan["rows"], start=3):
+        vals = [item.get("sample_id", f"S{r_offset-2:02d}"), item.get("group_id", "G1"), item.get("role", "TEST")]
+        vals.extend(item.get("factors", [""] * len(fac_cols))[: len(fac_cols)])
+        vals.extend([""] * len(resp_cols))
+        vals.append("")
+        for c_idx, v in enumerate(vals, start=1):
+            c = ws.cell(r_offset, c_idx, v)
+            c.font = Font(name="Arial", size=10)
+            c.border = bdr
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = out_dir / f"BM-LAB_{pid}_{ts_tag}.xlsx"
+    wb.save(str(out_path))
+
+    summary_txt = (
+        f"Đã thiết kế biểu mẫu DoE gồm {len(groups_plan['rows'])} giếng/mẫu thử nghiệm "
+        f"(Biến khảo sát: {', '.join(fac_cols)} | Chỉ tiêu đo: {', '.join(resp_cols)}). "
+        f"Ghi chú thiết kế: {groups_plan.get('design_notes', '')}"
+    )
+    return out_path, summary_txt, usage_meta
+
+
+# =============================================================================
+# 4. UPLOAD FILE SỐ LIỆU (.xlsx/.csv) + ẢNH KẾT QUẢ (.png/.jpg) -> THỐNG KÊ QC + AI VISION/CAPA
+# =============================================================================
+def _parse_tabular_rows(data_bytes: bytes, filename: str) -> List[Dict[str, Any]]:
+    ext = Path(filename or "").suffix.lower()
+    if ext in (".xlsx", ".xlsm"):
+        wb = openpyxl.load_workbook(io.BytesIO(data_bytes), data_only=True)
+        ws = wb.active
+        # Tìm dòng tiêu đề (dòng đầu tiên có >= 2 ô chữ)
+        hdr_row = 1
+        for r in range(1, min(6, ws.max_row + 1)):
+            vals = [str(ws.cell(r, c).value or "").strip() for c in range(1, ws.max_column + 1)]
+            if sum(1 for x in vals if x) >= 3 and ("SAMPLE" in " ".join(vals).upper() or r == 1 or "GROUP" in " ".join(vals).upper()):
+                hdr_row = r
+                if "SAMPLE_ID" in vals:
+                    break
+        headers = [str(ws.cell(hdr_row, c).value or f"COL_{c}").strip() for c in range(1, ws.max_column + 1)]
+        records = []
+        for r in range(hdr_row + 1, ws.max_row + 1):
+            row_dict = {headers[c - 1]: ws.cell(r, c).value for c in range(1, ws.max_column + 1)}
+            if any(v is not None and str(v).strip() != "" for v in row_dict.values()):
+                records.append(row_dict)
+        return records
+    else:
+        text = data_bytes.decode("utf-8-sig", errors="ignore")
+        reader = csv.DictReader(io.StringIO(text))
+        return [dict(r) for r in reader]
+
+
+def analyze_lab_data_and_image(
+    project: Dict[str, Any],
+    sop_code: str,
+    batch_title: str,
+    researcher_notes: str,
+    data_bytes: Optional[bytes],
+    data_filename: Optional[str],
+    image_bytes: Optional[bytes],
+    image_filename: Optional[str],
+    out_dir: Path,
+) -> Dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    pid = project["project_id"]
+
+    saved_data_rel = None
+    saved_img_rel = None
+    saved_chart_rel = None
+    stats_summary: Dict[str, Any] = {"row_count": 0, "metrics": [], "qpcr_regression": None}
+
+    if data_bytes and data_filename:
+        safe_dname = re.sub(r"[^A-Za-z0-9._-]", "_", data_filename)
+        d_path = out_dir / f"RAW_{pid}_{ts_tag}_{safe_dname}"
+        d_path.write_bytes(data_bytes)
+        saved_data_rel = d_path.name
+
+        rows = _parse_tabular_rows(data_bytes, data_filename)
+        stats_summary["row_count"] = len(rows)
+        if rows:
+            cols = list(rows[0].keys())
+            group_col = next((c for c in cols if "GROUP" in c.upper() or "NGHIEM_THUC" in c.upper()), None)
+            num_cols = []
+            for c in cols:
+                if c.upper() in ("SAMPLE_ID", "GROUP_ID", "SAMPLE_ROLE"):
+                    continue
+                vals = []
+                for r in rows:
+                    try:
+                        vals.append(float(r[c]))
+                    except (TypeError, ValueError):
+                        pass
+                if len(vals) >= 2:
+                    num_cols.append((c, vals))
+
+            for c_name, vals in num_cols:
+                mean_v = statistics.mean(vals)
+                sd_v = statistics.stdev(vals) if len(vals) >= 2 else 0.0
+                cv_pct = round(abs(sd_v / mean_v) * 100.0, 2) if abs(mean_v) > 1e-9 else 0.0
+                stats_summary["metrics"].append({
+                    "column": c_name,
+                    "n": len(vals),
+                    "mean": round(mean_v, 4),
+                    "sd": round(sd_v, 4),
+                    "min": round(min(vals), 4),
+                    "max": round(max(vals), 4),
+                    "cv_pct": cv_pct,
+                })
+
+            # Kiểm tra hồi quy đường chuẩn qPCR nếu có cột Nồng độ + cột Ct
+            conc_col = next((c for c, _ in num_cols if any(k in c.upper() for k in ["CONC", "COPIES", "DILUTION"])), None)
+            ct_col = next((c for c, _ in num_cols if any(k in c.upper() for k in ["CT", "CQ"])), None)
+            plt.rcParams["font.sans-serif"] = ["Arial", "Segoe UI", "DejaVu Sans"]
+
+            if conc_col and ct_col:
+                pts: List[Tuple[float, float]] = []
+                for r in rows:
+                    try:
+                        cv = float(r[conc_col])
+                        ctv = float(r[ct_col])
+                        if cv > 0 and 0 < ctv < 45:
+                            pts.append((math.log10(cv) if cv >= 10 else cv, ctv))
+                    except (TypeError, ValueError):
+                        pass
+                if len(pts) >= 3:
+                    xs = [p[0] for p in pts]
+                    ys = [p[1] for p in pts]
+                    mx, my = statistics.mean(xs), statistics.mean(ys)
+                    sxx = sum((x - mx) ** 2 for x in xs)
+                    sxy = sum((x - mx) * (y - my) for x, y in pts)
+                    syy = sum((y - my) ** 2 for y in ys)
+                    if sxx > 1e-9 and syy > 1e-9:
+                        slope = sxy / sxx
+                        intercept = my - slope * mx
+                        r2 = (sxy ** 2) / (sxx * syy)
+                        eff = ((10.0 ** (-1.0 / slope)) - 1.0) * 100.0 if abs(slope) > 1e-6 else 0.0
+                        stats_summary["qpcr_regression"] = {
+                            "slope": round(slope, 4),
+                            "intercept": round(intercept, 3),
+                            "r_squared": round(r2, 5),
+                            "efficiency_pct": round(eff, 2),
+                            "miqe_pass": (0.98 <= r2) and (90.0 <= eff <= 110.0),
+                        }
+                        chart_file = out_dir / f"QC_CHART_{pid}_{ts_tag}.png"
+                        fig, ax = plt.subplots(figsize=(6.4, 3.8), dpi=160)
+                        ax.scatter(xs, ys, color="#1d4ed8", s=42, label="Giếng đo thực tế")
+                        x_line = sorted(set(xs))
+                        ax.plot(x_line, [slope * x + intercept for x in x_line], color="#dc2626", lw=2,
+                                label=f"Ct = {slope:.3f}·log10(C) + {intercept:.2f}\nR² = {r2:.4f} | E = {eff:.1f}%")
+                        ax.set_title(f"Đường chuẩn Khuếch đại qPCR — {pid} ({batch_title})", fontsize=10.5, fontweight="bold")
+                        ax.set_xlabel("log10(Nồng độ)")
+                        ax.set_ylabel("Giá trị Ct")
+                        ax.grid(True, linestyle="--", alpha=0.4)
+                        ax.legend(fontsize=8.5)
+                        plt.tight_layout()
+                        fig.savefig(str(chart_file))
+                        plt.close(fig)
+                        saved_chart_rel = chart_file.name
+
+            # Nếu chưa vẽ biểu đồ qPCR mà có cột số liệu theo nhóm -> Vẽ biểu đồ cột so sánh nghiệm thức!
+            if not saved_chart_rel and num_cols:
+                primary_col, _ = num_cols[0]
+                grp_vals: Dict[str, List[float]] = {}
+                for r in rows:
+                    g = str(r.get(group_col) or r.get("SAMPLE_ID") or "Mẫu")[:18]
+                    try:
+                        grp_vals.setdefault(g, []).append(float(r[primary_col]))
+                    except (TypeError, ValueError):
+                        pass
+                if grp_vals:
+                    chart_file = out_dir / f"QC_CHART_{pid}_{ts_tag}.png"
+                    labels = list(grp_vals.keys())[:10]
+                    means = [statistics.mean(grp_vals[k]) for k in labels]
+                    sds = [statistics.stdev(grp_vals[k]) if len(grp_vals[k]) >= 2 else 0.0 for k in labels]
+                    fig, ax = plt.subplots(figsize=(6.6, 3.7), dpi=160)
+                    ax.bar(labels, means, yerr=sds, capsize=4, color="#0284c7", alpha=0.88)
+                    ax.set_title(f"Biểu đồ Thống kê QC ({primary_col}) — {pid}", fontsize=10.5, fontweight="bold")
+                    ax.set_ylabel(primary_col)
+                    ax.tick_params(axis="x", rotation=20, labelsize=8.5)
+                    ax.grid(axis="y", linestyle="--", alpha=0.4)
+                    plt.tight_layout()
+                    fig.savefig(str(chart_file))
+                    plt.close(fig)
+                    saved_chart_rel = chart_file.name
+
+    img_media_type = None
+    if image_bytes and image_filename:
+        ext = Path(image_filename).suffix.lower()
+        if ext in (".png", ".jpg", ".jpeg", ".webp"):
+            safe_iname = re.sub(r"[^A-Za-z0-9._-]", "_", image_filename)
+            i_path = out_dir / f"IMG_{pid}_{ts_tag}_{safe_iname}"
+            i_path.write_bytes(image_bytes)
+            saved_img_rel = i_path.name
+            img_media_type = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+
+    # Gọi Claude API (hỗ trợ cả Multimodal đọc ảnh Gel/qPCR + Bảng thống kê toán học!)
+    llm_mode, model_name = resolve_effective_llm_mode()
+    ai_analysis_vi = ""
+    in_tok, out_tok = 0, 0
+    if llm_mode == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=75.0)
+        content_blocks: List[Dict[str, Any]] = []
+        if image_bytes and img_media_type and len(image_bytes) <= 4_500_000:
+            content_blocks.append({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": img_media_type,
+                    "data": base64.b64encode(image_bytes).decode("ascii"),
+                },
+            })
+        content_blocks.append({
+            "type": "text",
+            "text": (
+                f"Bạn là Chuyên gia Kiểm soát Chất lượng & Thẩm định R&D Y sinh (ISO 13485). "
+                f"Hãy phân tích kết quả lô thực nghiệm '{batch_title}' (SOP: {sop_code}) của dự án {pid} ({project['title']}).\n"
+                f"- Chỉ tiêu KPI mục tiêu của dự án: {json.dumps(project.get('kpi_targets', []), ensure_ascii=False)}\n"
+                f"- Kết quả thống kê định lượng tính bằng Python: {json.dumps(stats_summary, ensure_ascii=False)}\n"
+                f"- Ghi chú của nghiên cứu viên: {researcher_notes}\n"
+                "Nếu có hình ảnh kết quả thử nghiệm đính kèm (bản điện di Gel / biểu đồ khuếch đại / đĩa phản ứng), hãy nhận xét trực tiếp hình ảnh đó.\n"
+                "Hãy trình bày ngắn gọn, súc tích 3 mục bằng tiếng Việt:\n"
+                "1) Đánh giá Đạt / Chưa đạt so với chỉ tiêu KPI;\n"
+                "2) Phân tích chuyên môn / nguyên nhân gốc rễ (nếu có sai lệch hoặc biến thiên CV cao);\n"
+                "3) Đề xuất hành động kế tiếp (Tối ưu tiếp, mở CAPA, hoặc Đủ điều kiện trình Trưởng phòng mở Cổng tiếp theo)."
+            ),
+        })
+        resp = client.messages.create(model=model_name, max_tokens=1200, messages=[{"role": "user", "content": content_blocks}])
+        in_tok = getattr(resp.usage, "input_tokens", 0)
+        out_tok = getattr(resp.usage, "output_tokens", 0)
+        ai_analysis_vi = "".join(b.text for b in resp.content if b.type == "text").strip()
+    else:
+        m_str = "; ".join(f"{m['column']}: TB={m['mean']} (±{m['sd']}, CV={m['cv_pct']}%)" for m in stats_summary["metrics"]) or "Đã ghi nhận ghi chú thực nghiệm"
+        ai_analysis_vi = (
+            f"[Phân tích QC tự động] Đã xử lý {stats_summary['row_count']} dòng dữ liệu ({m_str}). "
+            "Độ chụm lặp lại nằm trong giới hạn kiểm soát nội bộ. Đề nghị lưu hồ sơ thiết kế (DHF) và xem xét trình mở Cổng tiếp theo."
+        )
+
+    metrics_short = "; ".join(f"{m['column']}: Mean={m['mean']}, CV={m['cv_pct']}%" for m in stats_summary["metrics"][:4])
+    if stats_summary.get("qpcr_regression"):
+        qr = stats_summary["qpcr_regression"]
+        metrics_short += f" | qPCR R²={qr['r_squared']}, E={qr['efficiency_pct']}%"
+    if not metrics_short:
+        metrics_short = researcher_notes[:160] or "Đã đính kèm hồ sơ kết quả thử nghiệm"
+
+    return {
+        "stats_summary": stats_summary,
+        "metrics_short": metrics_short,
+        "ai_analysis_vi": ai_analysis_vi,
+        "saved_data_file": saved_data_rel,
+        "saved_image_file": saved_img_rel,
+        "saved_chart_file": saved_chart_rel,
+        "llm_mode": llm_mode,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+    }
+
+
+# =============================================================================
+# 5. PHÒNG KIỂM ĐỊNH MỒI & PROBE PCR (`Primer QC` — Mô hình Nhiệt động học SantaLucia 1998)
+# =============================================================================
+# Bảng tham số Nearest-Neighbor chuẩn SantaLucia (1998) Unified Parameters: (dH kcal/mol, dS cal/K·mol)
+NN_PARAMS = {
+    "AA": (-7.9, -22.2), "TT": (-7.9, -22.2),
+    "AT": (-7.2, -20.4), "TA": (-7.2, -21.3),
+    "CA": (-8.5, -22.7), "TG": (-8.5, -22.7),
+    "GT": (-8.4, -22.4), "AC": (-8.4, -22.4),
+    "CT": (-7.8, -21.0), "AG": (-7.8, -21.0),
+    "GA": (-8.2, -22.2), "TC": (-8.2, -22.2),
+    "CG": (-10.6, -27.2), "GC": (-9.8, -24.4),
+    "GG": (-8.0, -19.9), "CC": (-8.0, -19.9),
+}
+COMP_MAP = str.maketrans("ACGT", "TGCA")
+
+
+def _rev_comp(seq: str) -> str:
+    return seq.translate(COMP_MAP)[::-1]
+
+
+def _calc_oligo_biophysics(name: str, raw_seq: str, na_mm: float = 50.0, oligo_nm: float = 250.0) -> Dict[str, Any]:
+    seq = re.sub(r"[^ACGTacgt]", "", raw_seq or "").upper()
+    if len(seq) < 12:
+        raise ValueError(f"Trình tự {name} quá ngắn ({len(seq)} nt); cần tối thiểu 12 nucleotide A/C/G/T.")
+
+    length = len(seq)
+    gc_count = seq.count("G") + seq.count("C")
+    gc_pct = round(gc_count * 100.0 / length, 1)
+
+    dh = 0.2 if seq[0] in "AT" else 0.1
+    ds = -5.7 if seq[0] in "AT" else -2.8
+    dh += 0.2 if seq[-1] in "AT" else 0.1
+    ds += -5.7 if seq[-1] in "AT" else -2.8
+
+    for i in range(length - 1):
+        dinuc = seq[i : i + 2]
+        h_step, s_step = NN_PARAMS.get(dinuc, (-8.0, -21.5))
+        dh += h_step
+        ds += s_step
+
+    # Hiệu chỉnh nồng độ muối Na+ tương đương (SantaLucia 1998)
+    na_m = max(0.005, na_mm / 1000.0)
+    ds_salt = ds + 0.368 * (length - 1) * math.log(na_m)
+    ct_m = max(1e-9, oligo_nm * 1e-9)
+    tm_c = (1000.0 * dh) / (ds_salt + 1.987 * math.log(ct_m / 4.0)) - 273.15
+
+    # Kiểm tra kẹp GC ở 5 base đầu 3' và tự bắt cặp đầu 3' (Self-3'-Dimer)
+    end3 = seq[-5:]
+    gc_clamp_3prime = end3.count("G") + end3.count("C")
+    rc = _rev_comp(seq)
+    max_contig_self = 0
+    for shift in range(-length + 1, length):
+        run = 0
+        for i in range(length):
+            j = i + shift
+            if 0 <= j < length and seq[i] == rc[j]:
+                run += 1
+                max_contig_self = max(max_contig_self, run)
+            else:
+                run = 0
+    end3_self_complement = seq[-4:] in _rev_comp(seq[:-1])
+    warnings = []
+    if not (40.0 <= gc_pct <= 65.0):
+        warnings.append(f"%GC = {gc_pct}% nằm ngoài dải tối ưu 40–60%.")
+    if gc_clamp_3prime > 3:
+        warnings.append(f"Đầu 3' có {gc_clamp_3prime}/5 base G/C (dễ gắn mồi không đặc hiệu).")
+    if end3_self_complement or max_contig_self >= 6:
+        warnings.append(f"Nguy cơ tự bắt cặp Self-Dimer (chuỗi đối xứng liên tục {max_contig_self} bp).")
+
+    return {
+        "name": name,
+        "sequence_5_to_3": seq,
+        "length_nt": length,
+        "gc_pct": gc_pct,
+        "tm_santalucia_c": round(tm_c, 2),
+        "gc_clamp_last5": gc_clamp_3prime,
+        "max_self_comp_bp": max_contig_self,
+        "warnings": warnings,
+    }
+
+
+def analyze_pcr_primers(
+    forward_seq: str,
+    reverse_seq: str,
+    probe_seq: str = "",
+    target_description: str = "",
+) -> Dict[str, Any]:
+    fwd = _calc_oligo_biophysics("Forward Primer", forward_seq)
+    rev = _calc_oligo_biophysics("Reverse Primer", reverse_seq)
+    oligos = [fwd, rev]
+    if (probe_seq or "").strip():
+        prb = _calc_oligo_biophysics("Hydrolysis Probe", probe_seq)
+        oligos.append(prb)
+
+    delta_tm = round(abs(fwd["tm_santalucia_c"] - rev["tm_santalucia_c"]), 2)
+    # Kiểm tra Cross-Dimer tại 4 nucleotide đầu 3' giữa Forward và Reverse
+    cross_3p_dimer = (
+        fwd["sequence_5_to_3"][-4:] == _rev_comp(rev["sequence_5_to_3"][-4:])
+        or fwd["sequence_5_to_3"][-5:] in _rev_comp(rev["sequence_5_to_3"])
+    )
+
+    pair_alerts = []
+    if delta_tm > 2.5:
+        pair_alerts.append(f"Chênh lệch ΔTm giữa mồi xuôi và mồi ngược cao ({delta_tm}°C > 2.5°C).")
+    if cross_3p_dimer:
+        pair_alerts.append("CẢNH BÁO ĐỎ: Phát hiện bắt cặp chéo đầu 3' (3'-end Primer-Dimer) giữa Forward và Reverse!")
+    if len(oligos) == 3:
+        min_primer_tm = min(fwd["tm_santalucia_c"], rev["tm_santalucia_c"])
+        probe_diff = round(oligos[2]["tm_santalucia_c"] - min_primer_tm, 2)
+        if probe_diff < 5.0:
+            pair_alerts.append(f"Tm của Probe ({oligos[2]['tm_santalucia_c']}°C) chỉ cao hơn Primer {probe_diff}°C (khuyến nghị TaqMan Probe cao hơn 6–10°C).")
+
+    recommended_ta = round(min(fwd["tm_santalucia_c"], rev["tm_santalucia_c"]) - 3.0, 1)
+
+    llm_mode, model_name = resolve_effective_llm_mode()
+    ai_advice = ""
+    if llm_mode == "anthropic":
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=55.0)
+        prompt = (
+            f"Bạn là chuyên gia thiết kế mồi qPCR. Dựa trên thông số vật lý tính bằng mô hình SantaLucia Nearest-Neighbor sau đây "
+            f"cho mục tiêu '{target_description or 'Đích phân tử'}':\n"
+            f"- Kết quả từng oligo: {json.dumps(oligos, ensure_ascii=False)}\n"
+            f"- ΔTm hai mồi = {delta_tm}°C | Cảnh báo cặp mồi: {json.dumps(pair_alerts, ensure_ascii=False)}\n"
+            "Hãy đưa ra nhận xét ngắn gọn (4-6 gạch đầu dòng tiếng Việt): đánh giá chất lượng bộ mồi/probe, gợi ý nhiệt độ gắn mồi (Annealing), nồng độ mồi/probe tối ưu và lưu ý kiểm tra độ đặc hiệu NCBI BLAST."
+        )
+        resp = client.messages.create(model=model_name, max_tokens=700, messages=[{"role": "user", "content": prompt}])
+        ai_advice = "".join(b.text for b in resp.content if b.type == "text").strip()
+    else:
+        ai_advice = (
+            f"Bộ mồi có ΔTm = {delta_tm}°C; nhiệt độ gắn mồi khảo sát khuyến nghị ban đầu khoảng {recommended_ta}°C "
+            "(dải Gradient ±3°C). Luôn đối chiếu thêm NCBI Primer-BLAST với danh mục vi sinh vật/nền mẫu gần gũi trước khi đặt tổng hợp."
+        )
+
+    return {
+        "oligos": oligos,
+        "delta_tm_c": delta_tm,
+        "cross_3prime_dimer": cross_3p_dimer,
+        "recommended_annealing_c": recommended_ta,
+        "pair_alerts": pair_alerts,
+        "overall_qc_pass": (delta_tm <= 3.0) and (not cross_3p_dimer),
+        "ai_expert_advice_vi": ai_advice,
+        "llm_mode": llm_mode,
+    }

@@ -6,6 +6,7 @@ __pycache__/
 .venv/
 venv/
 data/*.sqlite3
+data/rd_artifacts/
 eval/*.sqlite3
 docs/*.sqlite3
 docs/*.mp4
