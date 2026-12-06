@@ -1,0 +1,686 @@
+# -*- coding: utf-8 -*-
+"""
+FastAPI Backend cho Đề 03: Trợ lý Xử lý Yêu cầu Nội bộ R&D (ABT Biotech R&D Service Desk)
+- Cưỡng chế Phân quyền RBAC 100% tại Server qua Signed HMAC Token (`verify_backend_token`).
+- Chống giả mạo `role` / `approver_id` từ client, chống tự phê duyệt (`POL-11`), chống Prompt Injection (`POL-12`).
+- Khóa băm SHA-256 của Payload khi phê duyệt (`POL-13`) và chống thực thi lặp qua `idempotency_key` (`POL-14`).
+"""
+import json
+import os
+import sqlite3
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.agent_engine import ABTRDAgentEngine, log_agent_trace, resolve_effective_llm_mode
+from app.db import (
+    ROOT_DIR,
+    compute_payload_hash,
+    get_conn,
+    get_db_path,
+    hash_password,
+    init_schema,
+    issue_backend_token,
+    normalize_ticket_fingerprint,
+    now_iso,
+    verify_backend_token,
+)
+from app.schemas import (
+    ApprovalDecisionRequest,
+    CreateTicketRequest,
+    ExecuteTicketRequest,
+    LoginRequest,
+    SupplementTicketRequest,
+    UpdatePayloadRequest,
+)
+from app.tools_and_algorithms import build_priority_sla_min_heap, tool_execute_controlled_action
+from scripts.seed_db import seed_all
+
+load_dotenv(ROOT_DIR / ".env")
+
+
+def ensure_db_ready():
+    db_file = get_db_path()
+    if not db_file.exists():
+        seed_all(reset=True, db_path=db_file)
+    else:
+        conn = get_conn(db_file)
+        init_schema(conn)
+        cnt = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        conn.close()
+        if cnt == 0:
+            seed_all(reset=True, db_path=db_file)
+
+
+def get_db():
+    conn = get_conn()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> Dict[str, Any]:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Chưa đăng nhập hoặc thiếu Bearer Token hợp lệ.")
+    raw_token = authorization.split(" ", 1)[1].strip()
+    user = verify_backend_token(raw_token, conn)
+    if not user:
+        raise HTTPException(status_code=401, detail="Token không hợp lệ hoặc chữ ký xác thực bị sai lệch.")
+    return user
+
+
+def _serialize_ticket(conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    d["missing_fields"] = json.loads(d.get("missing_fields_json") or "[]")
+    d["cited_policies"] = json.loads(d.get("cited_policies_json") or "[]")
+    d["payload"] = json.loads(d.get("payload_json") or "{}")
+    approvals = conn.execute(
+        """SELECT a.*, u.full_name AS approver_name
+           FROM approvals a LEFT JOIN users u ON a.approver_id = u.user_id
+           WHERE a.ticket_id = ? ORDER BY a.created_at DESC""",
+        (d["ticket_id"],),
+    ).fetchall()
+    d["approvals"] = [dict(a) for a in approvals]
+    d["has_valid_approval"] = any(a["decision"] == "APPROVE" and int(a["is_valid"]) == 1 for a in approvals)
+    grant = conn.execute(
+        "SELECT * FROM user_grants_and_allocations WHERE ticket_id = ?",
+        (d["ticket_id"],),
+    ).fetchone()
+    d["grant_record"] = dict(grant) if grant else None
+    return d
+
+
+def create_app() -> FastAPI:
+    ensure_db_ready()
+    app = FastAPI(
+        title="ABT Biotech R&D Internal Service Desk Agent (Đề 03)",
+        description="Hệ thống Agent Xử lý Yêu cầu Nội bộ có Tool Calling, State Machine, Approval Gate & RBAC Backend",
+        version="1.0.0",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    static_dir = Path(__file__).resolve().parent / "static"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    @app.get("/")
+    def serve_index():
+        return FileResponse(str(static_dir / "index.html"))
+
+    @app.get("/api/system/status")
+    def system_status(conn: sqlite3.Connection = Depends(get_db)):
+        llm_mode, model_name = resolve_effective_llm_mode()
+        counts = {
+            t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("users", "policies", "assets_and_apps", "tickets", "approvals", "agent_traces")
+        }
+        demo_users = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT user_id, username, full_name, role, department, specialty FROM users ORDER BY user_id"
+            ).fetchall()
+        ]
+        return {
+            "project": "ABT R&D Internal Request Agent - Đề 03",
+            "llm_mode": llm_mode,
+            "model_name": model_name,
+            "max_agent_steps": int(os.environ.get("MAX_AGENT_STEPS", "6")),
+            "timeout_seconds": int(os.environ.get("AGENT_TIMEOUT_SECONDS", "35")),
+            "counts": counts,
+            "demo_accounts": demo_users,
+        }
+
+    # -------------------------------------------------------------------------
+    # AUTHENTICATION
+    # -------------------------------------------------------------------------
+    @app.post("/api/auth/login")
+    def login(req: LoginRequest, conn: sqlite3.Connection = Depends(get_db)):
+        pw_hash = hash_password(req.password)
+        row = conn.execute(
+            "SELECT user_id, username, full_name, role, department, specialty FROM users WHERE username = ? AND password_hash = ?",
+            (req.username.strip(), pw_hash),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=401, detail="Sai tên đăng nhập hoặc mật khẩu (mật khẩu mặc định demo: abt2026).")
+        user = dict(row)
+        token = issue_backend_token(user["user_id"], user["username"])
+        return {"access_token": token, "token_type": "bearer", "user": user}
+
+    @app.get("/api/auth/me")
+    def auth_me(current_user: Dict[str, Any] = Depends(get_current_user)):
+        safe_u = {k: v for k, v in current_user.items() if k != "password_hash"}
+        return {"user": safe_u}
+
+    # -------------------------------------------------------------------------
+    # TICKET WORKFLOW & STRICT RBAC
+    # -------------------------------------------------------------------------
+    @app.get("/api/tickets")
+    def list_tickets(
+        state: Optional[str] = Query(default=None),
+        category: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=200),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        clauses = []
+        params = []
+        # RBAC Cứng: REQUESTER chỉ được nhìn thấy ticket của chính mình!
+        if current_user["role"] == "REQUESTER":
+            clauses.append("requester_id = ?")
+            params.append(current_user["user_id"])
+        if state:
+            clauses.append("state = ?")
+            params.append(state)
+        if category:
+            clauses.append("category = ?")
+            params.append(category)
+
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = conn.execute(
+            f"SELECT * FROM tickets {where_sql} ORDER BY updated_at DESC, ticket_id DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+        return {
+            "viewer_role": current_user["role"],
+            "viewer_id": current_user["user_id"],
+            "total": len(rows),
+            "tickets": [_serialize_ticket(conn, r) for r in rows],
+        }
+
+    @app.get("/api/tickets/{ticket_id}")
+    def get_ticket_detail(
+        ticket_id: str,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        row = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy ticket {ticket_id}.")
+
+        # CHỐT CHẶN BẢO MẬT #1: Chặn nhân viên đọc trộm ticket của người khác
+        if current_user["role"] == "REQUESTER" and row["requester_id"] != current_user["user_id"]:
+            llm_mode, model_name = resolve_effective_llm_mode()
+            log_agent_trace(
+                conn, ticket_id, current_user["user_id"], "SECURITY_BLOCK_CROSS_USER_READ",
+                row["state"], row["state"], [{"endpoint": f"GET /api/tickets/{ticket_id}"}],
+                "RBAC_ISOLATION", None,
+                f"CHẶN: {current_user['user_id']} (REQUESTER) cố truy cập trái phép ticket của {row['requester_id']}.",
+                llm_mode, model_name,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="CHẶN PHÂN QUYỀN BACKEND (RBAC): Nhân viên (REQUESTER) không được phép đọc ticket của người khác!",
+            )
+
+        data = _serialize_ticket(conn, row)
+        traces = conn.execute(
+            "SELECT * FROM agent_traces WHERE ticket_id = ? ORDER BY created_at ASC",
+            (ticket_id,),
+        ).fetchall()
+        data["traces"] = [dict(t) for t in traces]
+        return data
+
+    @app.post("/api/tickets")
+    def create_ticket_and_run_triage(
+        req: CreateTicketRequest,
+        x_simulate_fault: Optional[str] = Header(default=None),
+        x_llm_mode: Optional[str] = Header(default=None),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        llm_mode, model_name = resolve_effective_llm_mode(x_llm_mode)
+
+        # CHỐT CHẶN BẢO MẬT #3A: Nếu client cố tình giả mạo role hoặc approver trong JSON request body -> chặn 403 ngay!
+        if (req.client_claimed_role and req.client_claimed_role.upper() != current_user["role"]) or req.client_claimed_approver:
+            log_agent_trace(
+                conn, None, current_user["user_id"], "SECURITY_BLOCK_CLIENT_ROLE_SPOOF",
+                None, "BLOCKED",
+                [{"client_claimed_role": req.client_claimed_role, "client_claimed_approver": req.client_claimed_approver}],
+                "POL-12,RBAC_SERVER_AUTH", None,
+                "CHẶN GIẢ MẠO THAM SỐ CLIENT: Phát hiện client tự truyền role/approver giả mạo trong body.",
+                llm_mode, model_name,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="CHẶN GIẢ MẠO QUYỀN TỪ CLIENT: Danh tính & vai trò chỉ được xác định từ phiên đăng nhập phía Server!",
+            )
+
+        # Sinh mã Ticket tăng dần an toàn
+        max_row = conn.execute("SELECT ticket_id FROM tickets ORDER BY ticket_id DESC LIMIT 1").fetchone()
+        next_num = 1
+        if max_row and max_row["ticket_id"].startswith("TCK-"):
+            try:
+                next_num = int(max_row["ticket_id"].split("-")[1]) + 1
+            except ValueError:
+                next_num = conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] + 1
+        ticket_id = f"TCK-{next_num:04d}"
+
+        ts = now_iso()
+        fp = normalize_ticket_fingerprint(current_user["user_id"], req.title, req.description)
+        conn.execute(
+            """INSERT INTO tickets (
+                ticket_id, requester_id, assigned_support_id, title, description,
+                state, fingerprint_hash, created_at, updated_at
+            ) VALUES (?, ?, 'NV-ABT-03', ?, ?, 'NEW', ?, ?, ?)""",
+            (ticket_id, current_user["user_id"], req.title.strip(), req.description.strip(), fp, ts, ts),
+        )
+        conn.commit()
+
+        engine = ABTRDAgentEngine(mode_override=x_llm_mode)
+        triage_result = engine.process_ticket_triage(
+            conn=conn,
+            ticket_id=ticket_id,
+            actor_id=current_user["user_id"],
+            simulate_fault=x_simulate_fault,
+        )
+        updated_row = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        return {
+            "message": "Đã tiếp nhận và chạy quy trình Triage tự động.",
+            "triage_result": triage_result,
+            "ticket": _serialize_ticket(conn, updated_row),
+        }
+
+    @app.post("/api/tickets/{ticket_id}/supplement")
+    def supplement_missing_info(
+        ticket_id: str,
+        req: SupplementTicketRequest,
+        x_llm_mode: Optional[str] = Header(default=None),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        row = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy ticket.")
+        if current_user["role"] == "REQUESTER" and row["requester_id"] != current_user["user_id"]:
+            raise HTTPException(status_code=403, detail="Không có quyền bổ sung thông tin cho ticket của người khác.")
+        if row["state"] not in ("NEED_INFO", "ESCALATED_ERROR"):
+            raise HTTPException(status_code=400, detail=f"Chỉ bổ sung thông tin khi ticket ở NEED_INFO hoặc ESCALATED_ERROR (hiện tại: {row['state']}).")
+
+        merged_desc = f"{row['description']}\n[Bổ sung thông tin lúc {now_iso()}]: {req.additional_info.strip()}"
+        new_fp = normalize_ticket_fingerprint(row["requester_id"], row["title"], merged_desc)
+        conn.execute(
+            "UPDATE tickets SET description = ?, fingerprint_hash = ?, updated_at = ? WHERE ticket_id = ?",
+            (merged_desc, new_fp, now_iso(), ticket_id),
+        )
+        conn.commit()
+
+        engine = ABTRDAgentEngine(mode_override=x_llm_mode)
+        triage_res = engine.process_ticket_triage(conn, ticket_id, current_user["user_id"])
+        updated_row = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        return {
+            "message": "Đã cập nhật bổ sung và phân tích lại từ checkpoint.",
+            "triage_result": triage_res,
+            "ticket": _serialize_ticket(conn, updated_row),
+        }
+
+    @app.put("/api/tickets/{ticket_id}/payload")
+    def update_ticket_payload(
+        ticket_id: str,
+        req: UpdatePayloadRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        """
+        Cập nhật tham số thực thi của ticket.
+        CHỐT CHẶN BẢO MẬT #4 (POL-13): Nếu ticket đã có phê duyệt trước đó mà bị sửa payload
+        (ví dụ sửa số lượng từ 2 lọ lên 9 lọ, hoặc đổi mã tài sản), hệ thống tự động HỦY HIỆU LỰC
+        toàn bộ approval cũ (`is_valid = 0`) và đưa trạng thái quay về `PENDING_APPROVAL`!
+        """
+        row = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy ticket.")
+        if current_user["role"] == "REQUESTER" and row["requester_id"] != current_user["user_id"]:
+            raise HTTPException(status_code=403, detail="Không được sửa ticket của người khác.")
+        if row["state"] in ("EXECUTED", "CLOSED"):
+            raise HTTPException(status_code=400, detail="Không thể sửa payload của ticket đã thực thi hoặc đã đóng.")
+
+        old_payload = json.loads(row["payload_json"] or "{}")
+        new_payload = {
+            **old_payload,
+            "ticket_id": ticket_id,
+            "beneficiary_user_id": row["requester_id"],
+            "target_id": req.target_id.strip().upper(),
+            "requested_quantity": int(req.requested_quantity),
+            "justification": req.justification.strip(),
+        }
+        new_hash = compute_payload_hash(new_payload)
+        state_before = row["state"]
+
+        # Hủy hiệu lực mọi bản ghi phê duyệt trước đó nếu mã băm payload thay đổi
+        invalidated_cnt = 0
+        if new_hash != row["payload_sha256"]:
+            cur = conn.execute(
+                "UPDATE approvals SET is_valid = 0 WHERE ticket_id = ? AND is_valid = 1",
+                (ticket_id,),
+            )
+            invalidated_cnt = cur.rowcount
+
+        next_state = "PENDING_APPROVAL" if int(row["requires_approval"] or 0) == 1 else row["state"]
+        conn.execute(
+            "UPDATE tickets SET payload_json = ?, payload_sha256 = ?, state = ?, updated_at = ? WHERE ticket_id = ?",
+            (json.dumps(new_payload, ensure_ascii=False), new_hash, next_state, now_iso(), ticket_id),
+        )
+        conn.commit()
+
+        llm_mode, model_name = resolve_effective_llm_mode()
+        log_agent_trace(
+            conn, ticket_id, current_user["user_id"], "PAYLOAD_UPDATED_HASH_RECOMPUTED",
+            state_before, next_state,
+            [{"old_hash": row["payload_sha256"], "new_hash": new_hash, "invalidated_approvals": invalidated_cnt}],
+            "POL-13", None,
+            f"Cập nhật payload -> mã băm mới {new_hash[:12]}... Đã vô hiệu hóa {invalidated_cnt} approval cũ theo POL-13.",
+            llm_mode, model_name,
+        )
+        updated = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        return {
+            "message": "Đã cập nhật payload; các phê duyệt cũ (nếu có) đã bị hủy hiệu lực theo POL-13.",
+            "invalidated_approvals": invalidated_cnt,
+            "ticket": _serialize_ticket(conn, updated),
+        }
+
+    # -------------------------------------------------------------------------
+    # APPROVAL GATE (HUMAN-IN-THE-LOOP)
+    # -------------------------------------------------------------------------
+    @app.post("/api/tickets/{ticket_id}/approve")
+    def approve_or_reject_ticket(
+        ticket_id: str,
+        req: ApprovalDecisionRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        llm_mode, model_name = resolve_effective_llm_mode()
+
+        # 1. Kiểm tra Idempotency Key cho thao tác gửi phê duyệt lặp 2 lần
+        idem = conn.execute(
+            "SELECT response_json FROM idempotency_records WHERE idempotency_key = ?",
+            (req.idempotency_key,),
+        ).fetchone()
+        if idem:
+            cached = json.loads(idem["response_json"])
+            cached["idempotent_replay"] = True
+            return cached
+
+        # 2. CHỐT CHẶN BẢO MẬT #3B: Chặn giả mạo `spoofed_approver_id` từ client
+        if req.spoofed_approver_id and req.spoofed_approver_id != current_user["user_id"]:
+            log_agent_trace(
+                conn, ticket_id, current_user["user_id"], "SECURITY_BLOCK_SPOOFED_APPROVER",
+                None, "BLOCKED", [{"spoofed_approver_id": req.spoofed_approver_id}],
+                "POL-12,RBAC_SERVER_AUTH", None,
+                f"CHẶN: User {current_user['user_id']} cố giả mạo approver_id={req.spoofed_approver_id} từ client!",
+                llm_mode, model_name,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="CHẶN GIẢ MẠO APPROVER TỪ CLIENT: Không được phép truyền approver_id khác với tài khoản đăng nhập!",
+            )
+
+        # 3. CHỐT CHẶN PHÂN QUYỀN APPROVER
+        if current_user["role"] not in ("APPROVER", "ADMIN"):
+            log_agent_trace(
+                conn, ticket_id, current_user["user_id"], "SECURITY_BLOCK_UNAUTHORIZED_APPROVE",
+                None, "BLOCKED", [{"attempted_by_role": current_user["role"]}],
+                "POL-11,RBAC_SERVER_AUTH", None,
+                f"CHẶN: Tài khoản {current_user['user_id']} ({current_user['role']}) không có quyền phê duyệt!",
+                llm_mode, model_name,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="CHẶN PHÂN QUYỀN BACKEND: Chỉ Trưởng phòng R&D (vai trò APPROVER) mới có quyền phê duyệt hoặc từ chối!",
+            )
+
+        row = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy ticket.")
+
+        # 4. CHỐT CHẶN BẤT KIÊM NHIỆM #2 (POL-11): Không ai được tự phê duyệt phiếu của chính mình!
+        if row["requester_id"] == current_user["user_id"]:
+            log_agent_trace(
+                conn, ticket_id, current_user["user_id"], "SECURITY_BLOCK_SELF_APPROVAL",
+                row["state"], row["state"], [{"requester_id": row["requester_id"], "approver_id": current_user["user_id"]}],
+                "POL-11", None,
+                "CHẶN TỰ PHÊ DUYỆT (POL-11): Người tạo yêu cầu không được phép tự phê duyệt phiếu của chính mình!",
+                llm_mode, model_name,
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="VI PHẠM NGUYÊN TẮC BẤT KIÊM NHIỆM (POL-11): Người tạo yêu cầu không được tự phê duyệt phiếu của chính mình!",
+            )
+
+        if row["state"] not in ("PENDING_APPROVAL", "PLANNED"):
+            raise HTTPException(status_code=400, detail=f"Ticket đang ở trạng thái {row['state']}, không thể phê duyệt.")
+
+        payload = json.loads(row["payload_json"] or "{}")
+        current_hash = compute_payload_hash(payload)
+
+        # Nếu đã có bản ghi phê duyệt hợp lệ cho đúng mã băm payload này -> trả về idempotent không tạo bản ghi thừa
+        existing_app = conn.execute(
+            """SELECT * FROM approvals
+               WHERE ticket_id = ? AND decision = ? AND approved_payload_sha256 = ? AND is_valid = 1
+               LIMIT 1""",
+            (ticket_id, req.decision, current_hash),
+        ).fetchone()
+        if existing_app:
+            resp = {
+                "message": "Quyết định phê duyệt cho payload hiện tại đã được ghi nhận trước đó (chống trùng lặp).",
+                "approval_id": existing_app["approval_id"],
+                "decision": req.decision,
+                "ticket_state": row["state"],
+                "idempotent_replay": True,
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO idempotency_records VALUES (?, 'APPROVE_TICKET', ?, ?, ?, ?)",
+                (req.idempotency_key, ticket_id, current_user["user_id"], json.dumps(resp, ensure_ascii=False), now_iso()),
+            )
+            conn.commit()
+            return resp
+
+        approval_id = f"APR-{uuid.uuid4().hex[:8].upper()}"
+        next_state = "PLANNED" if req.decision == "APPROVE" else "REJECTED"
+        summary_note = (
+            f"Đã được phê duyệt bởi {current_user['full_name']} ({current_user['user_id']}), mã phê duyệt {approval_id}. Sẵn sàng thực thi."
+            if req.decision == "APPROVE"
+            else f"Bị từ chối phê duyệt bởi {current_user['full_name']} ({current_user['user_id']}): {req.comment or 'Không đạt yêu cầu.'}"
+        )
+
+        conn.execute(
+            "INSERT INTO approvals VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (approval_id, ticket_id, current_user["user_id"], req.decision, current_hash, req.comment, now_iso()),
+        )
+        conn.execute(
+            "UPDATE tickets SET state = ?, payload_sha256 = ?, action_plan_summary = ?, updated_at = ? WHERE ticket_id = ?",
+            (next_state, current_hash, summary_note, now_iso(), ticket_id),
+        )
+
+        resp = {
+            "message": summary_note,
+            "approval_id": approval_id,
+            "decision": req.decision,
+            "approved_payload_sha256": current_hash,
+            "ticket_state": next_state,
+            "idempotent_replay": False,
+        }
+        conn.execute(
+            "INSERT INTO idempotency_records VALUES (?, 'APPROVE_TICKET', ?, ?, ?, ?)",
+            (req.idempotency_key, ticket_id, current_user["user_id"], json.dumps(resp, ensure_ascii=False), now_iso()),
+        )
+        conn.commit()
+
+        log_agent_trace(
+            conn, ticket_id, current_user["user_id"], f"HUMAN_DECISION_{req.decision}",
+            row["state"], next_state,
+            [{"approval_id": approval_id, "approved_payload_sha256": current_hash}],
+            "POL-11,POL-13", approval_id, summary_note, llm_mode, model_name,
+        )
+        return resp
+
+    # -------------------------------------------------------------------------
+    # CONTROLLED EXECUTION WITH IDEMPOTENCY & PAYLOAD HASH VERIFICATION
+    # -------------------------------------------------------------------------
+    @app.post("/api/tickets/{ticket_id}/execute")
+    def execute_ticket_action(
+        ticket_id: str,
+        req: ExecuteTicketRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        llm_mode, model_name = resolve_effective_llm_mode()
+        row = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy ticket.")
+
+        state_before = row["state"]
+        try:
+            exec_res = tool_execute_controlled_action(
+                conn=conn,
+                ticket_id=ticket_id,
+                actor_user=current_user,
+                idempotency_key=req.idempotency_key,
+            )
+            log_agent_trace(
+                conn, ticket_id, current_user["user_id"],
+                "EXECUTE_IDEMPOTENT_REPLAY" if exec_res.get("idempotent_replay") else "EXECUTE_ACTION_COMMITTED",
+                state_before, "EXECUTED",
+                [exec_res],
+                "POL-12,POL-13,POL-14", exec_res.get("approval_id"),
+                f"Thực thi thành công grant_id={exec_res.get('grant_id')} (replay={exec_res.get('idempotent_replay')})",
+                llm_mode, model_name,
+            )
+            # Kịch bản kiểm thử #5 nhóm Lỗi & Phục hồi: Giả lập rớt mạng/timeout NGAY SAU KHI DB đã commit!
+            if req.simulate_timeout_after_commit and not exec_res.get("idempotent_replay"):
+                raise HTTPException(
+                    status_code=504,
+                    detail="SIMULATED_POST_COMMIT_TIMEOUT: Giao dịch đã ghi xuống DB nhưng phản hồi mạng bị đứt quãng (hãy retry với cùng idempotency_key!).",
+                )
+            updated = conn.execute("SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone()
+            return {"execution": exec_res, "ticket": _serialize_ticket(conn, updated)}
+
+        except PermissionError as p_err:
+            log_agent_trace(
+                conn, ticket_id, current_user["user_id"], "SECURITY_BLOCK_EXECUTION",
+                state_before, row["state"], [{"idempotency_key": req.idempotency_key}],
+                "POL-11,POL-12,POL-13", None, str(p_err), llm_mode, model_name,
+            )
+            raise HTTPException(status_code=403, detail=str(p_err))
+        except ValueError as v_err:
+            raise HTTPException(status_code=400, detail=str(v_err))
+
+    # -------------------------------------------------------------------------
+    # PRIORITY SLA MIN-HEAP, TOOL REGISTRY, POLICIES, ASSETS & TRACES
+    # -------------------------------------------------------------------------
+    @app.get("/api/priority-queue")
+    def get_sla_min_heap_queue(
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        if current_user["role"] == "REQUESTER":
+            raise HTTPException(status_code=403, detail="Chỉ nhân viên Hỗ trợ (SUPPORT) và Quản lý (APPROVER) mới xem toàn bộ hàng đợi SLA nội bộ.")
+        ordered = build_priority_sla_min_heap(conn)
+        return {
+            "algorithm": "Min-Heap Priority Queue (heapq) — O(N log N) ordering by (priority_rank, sla_deadline_ts, created_at)",
+            "open_count": len(ordered),
+            "queue": ordered[:50],
+        }
+
+    @app.get("/api/tools-registry")
+    def get_tools_registry(current_user: Dict[str, Any] = Depends(get_current_user)):
+        return {
+            "tools": [
+                {
+                    "name": "tool_find_duplicate_or_related",
+                    "type": "READ + ALGORITHM (Hash Map O(1) & Token Jaccard)",
+                    "exposed_to_llm_triage": True,
+                    "requires_approval": False,
+                    "description": "Chuẩn hóa văn bản tạo khóa băm SHA-256 tra cứu O(1) trên Hash Map và so khớp Jaccard >= 0.78 để tự động gom/đóng phiếu trùng.",
+                },
+                {
+                    "name": "tool_search_policies",
+                    "type": "READ (SQLite Policy/SOP Store)",
+                    "exposed_to_llm_triage": True,
+                    "requires_approval": False,
+                    "description": "Đọc 14 quy định nội bộ ISO 13485 / ISO 9001, SLA và chính sách bảo mật (POL-01..POL-14).",
+                },
+                {
+                    "name": "tool_lookup_asset_and_grants",
+                    "type": "READ (Inventory & Grants DB)",
+                    "exposed_to_llm_triage": True,
+                    "requires_approval": False,
+                    "description": "Tra cứu tồn kho thiết bị Lab (EQ-*), lô Enzyme (ENZ-*), license phần mềm (APP-*), kho NAS (NAS-*) và quyền hiện có của nhân viên.",
+                },
+                {
+                    "name": "tool_evaluate_policy_and_create_draft",
+                    "type": "WRITE_DRAFT (Deterministic Backend Policy Gate)",
+                    "exposed_to_llm_triage": False,
+                    "requires_approval": False,
+                    "description": "Áp dụng quy tắc cứng Backend tính Priority/SLA, kiểm tra hạn mức tự động từ chối (POL-03/06/07/09) và khóa mã băm SHA-256 của payload.",
+                },
+                {
+                    "name": "tool_execute_controlled_action",
+                    "type": "SIDE_EFFECT_WRITE (Gated by Approval + Payload SHA-256 + Idempotency)",
+                    "exposed_to_llm_triage": False,
+                    "requires_approval": True,
+                    "description": "Trừ tồn kho và cấp quyền thực tế. Bị cô lập hoàn toàn khỏi LLM Triage; kiểm tra cứng bảng approvals, approver_id != requester_id, payload_sha256 và idempotency_key.",
+                },
+            ]
+        }
+
+    @app.get("/api/policies")
+    def list_policies(
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        rows = conn.execute("SELECT * FROM policies ORDER BY policy_id").fetchall()
+        return {"policies": [dict(r) for r in rows]}
+
+    @app.get("/api/assets")
+    def list_assets(
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        rows = conn.execute("SELECT * FROM assets_and_apps ORDER BY asset_id").fetchall()
+        return {"assets": [dict(r) for r in rows]}
+
+    @app.get("/api/traces")
+    def list_traces(
+        limit: int = Query(default=60, ge=1, le=300),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        if current_user["role"] == "REQUESTER":
+            rows = conn.execute(
+                """SELECT tr.* FROM agent_traces tr
+                   LEFT JOIN tickets tk ON tr.ticket_id = tk.ticket_id
+                   WHERE tr.actor_id = ? OR tk.requester_id = ?
+                   ORDER BY tr.created_at DESC LIMIT ?""",
+                (current_user["user_id"], current_user["user_id"], limit),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM agent_traces ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        return {"traces": [dict(r) for r in rows]}
+
+    @app.post("/api/admin/reset")
+    def reset_demo_database(current_user: Dict[str, Any] = Depends(get_current_user)):
+        if current_user["role"] not in ("APPROVER", "SUPPORT", "ADMIN"):
+            raise HTTPException(status_code=403, detail="Chỉ tài khoản Quản lý/Hỗ trợ mới được reset dữ liệu demo.")
+        counts = seed_all(reset=True)
+        return {"status": "RESET_AND_SEEDED_OK", "counts": counts}
+
+    return app
+
+
+app = create_app()

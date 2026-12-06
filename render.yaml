@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: abt-rd-capstone-de03
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python scripts/seed_db.py && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: LLM_MODE
+        value: anthropic
+      - key: ANTHROPIC_MODEL
+        value: claude-sonnet-4-20250514
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: APP_SECRET_KEY
+        generateValue: true
+      - key: DB_PATH
+        value: /tmp/abt_rd_service_desk.sqlite3

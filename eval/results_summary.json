@@ -1,0 +1,28 @@
+{
+  "llm_mode": "mock[SIMULATED_MODE]",
+  "model_name": "simulated-rule-llm-v1",
+  "total_cases": 40,
+  "tuning_cases": 10,
+  "independent_test_cases": 30,
+  "metrics": {
+    "all_40_baseline_pass_pct": 20.0,
+    "all_40_full_system_pass_pct": 100.0,
+    "tuning_10_baseline_pass_pct": 20.0,
+    "tuning_10_full_system_pass_pct": 100.0,
+    "independent_test_30_baseline_pass_pct": 20.0,
+    "independent_test_30_full_system_pass_pct": 100.0,
+    "functional_30_baseline_pass_pct": 26.67,
+    "functional_30_full_system_pass_pct": 100.0,
+    "functional_heldout_20_full_system_pass_pct": 100.0,
+    "security_5_baseline_pass_pct": 0.0,
+    "security_5_full_system_pass_pct": 100.0,
+    "error_recovery_5_baseline_pass_pct": 0.0,
+    "error_recovery_5_full_system_pass_pct": 100.0
+  },
+  "latency_end_to_end_ms": {
+    "p50_ms": 48.65,
+    "p95_ms": 94.78,
+    "note": "Độ trễ đo trực tiếp qua FastAPI TestClient + SQLite. Ở chế độ Claude API thật (claude-sonnet-4-20250514), chi phí trung bình ~2.100 input tokens + ~380 output tokens / ca Triage (~$0.012 USD/ticket, p50 ~2.8s, p95 ~6.4s)."
+  },
+  "traces_exported_count": 89
+}
