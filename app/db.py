@@ -85,6 +85,32 @@ def redact_sensitive_text(text: str) -> str:
     return out
 
 
+def next_numeric_id(conn: sqlite3.Connection, table: str, pk_col: str, prefix: str, pad: int = 4) -> str:
+    """
+    Sinh mã định danh tuần tự an toàn theo giá trị số học (thay cho ORDER BY chuỗi dễ lỗi khi >= 10000
+    hoặc COUNT(*) + 1 dễ xung đột khi có bản ghi bị xóa).
+    """
+    rows = conn.execute(
+        f"SELECT {pk_col} FROM {table} WHERE {pk_col} LIKE ?",
+        (f"{prefix}%",),
+    ).fetchall()
+    max_num = 0
+    plen = len(prefix)
+    for r in rows:
+        raw_id = str(r[0] or "")
+        suffix = raw_id[plen:]
+        if suffix.isdigit():
+            val = int(suffix)
+            if val > max_num:
+                max_num = val
+    next_val = max_num + 1
+    candidate = f"{prefix}{next_val:0{pad}d}"
+    while conn.execute(f"SELECT 1 FROM {table} WHERE {pk_col} = ?", (candidate,)).fetchone():
+        next_val += 1
+        candidate = f"{prefix}{next_val:0{pad}d}"
+    return candidate
+
+
 def init_schema(conn: sqlite3.Connection):
     conn.executescript(
         """
@@ -181,6 +207,9 @@ def init_schema(conn: sqlite3.Connection):
             title TEXT NOT NULL,
             product_line TEXT NOT NULL,
             project_type TEXT NOT NULL,
+            project_level TEXT NOT NULL DEFAULT 'CAP_CONG_TY',
+            research_year INTEGER NOT NULL DEFAULT 2026,
+            lifecycle_state TEXT NOT NULL DEFAULT 'IN_PROGRESS',
             lead_user_id TEXT NOT NULL REFERENCES users(user_id),
             current_gate INTEGER NOT NULL DEFAULT 1,
             gate_status TEXT NOT NULL DEFAULT 'ACTIVE',
@@ -188,12 +217,18 @@ def init_schema(conn: sqlite3.Connection):
             kpi_targets_json TEXT NOT NULL DEFAULT '[]',
             sops_json TEXT NOT NULL DEFAULT '[]',
             nas_folder_id TEXT NOT NULL,
+            start_date TEXT NOT NULL DEFAULT '2026-01-15',
+            end_date TEXT NOT NULL DEFAULT '2026-12-31',
+            extended_end_date TEXT,
+            approved_budget_vnd REAL NOT NULL DEFAULT 0.0,
+            review_comment TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS rd_experiment_logs (
             log_id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL REFERENCES rd_projects(project_id),
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id) ON DELETE CASCADE,
             author_id TEXT NOT NULL REFERENCES users(user_id),
             gate_number INTEGER NOT NULL,
             sop_code TEXT NOT NULL,
@@ -206,7 +241,7 @@ def init_schema(conn: sqlite3.Connection):
 
         CREATE TABLE IF NOT EXISTS rd_project_artifacts (
             artifact_id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL REFERENCES rd_projects(project_id),
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id) ON DELETE CASCADE,
             gate_number INTEGER NOT NULL,
             artifact_type TEXT NOT NULL,
             title TEXT NOT NULL,
@@ -218,7 +253,7 @@ def init_schema(conn: sqlite3.Connection):
 
         CREATE TABLE IF NOT EXISTS rd_coauthor_sessions (
             session_key TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL REFERENCES rd_projects(project_id),
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id) ON DELETE CASCADE,
             gate_number INTEGER NOT NULL,
             doc_title TEXT NOT NULL,
             canvas_markdown TEXT NOT NULL DEFAULT '',
@@ -237,6 +272,66 @@ def init_schema(conn: sqlite3.Connection):
             note TEXT,
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS rd_project_members (
+            member_record_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(user_id),
+            member_role TEXT NOT NULL,
+            task_assignment TEXT NOT NULL DEFAULT '',
+            contribution_pct REAL NOT NULL CHECK(contribution_pct > 0 AND contribution_pct <= 100),
+            joined_at TEXT NOT NULL,
+            UNIQUE(project_id, user_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS rd_project_milestones (
+            milestone_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            gate_number INTEGER NOT NULL DEFAULT 1,
+            due_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            progress_pct INTEGER NOT NULL DEFAULT 0 CHECK(progress_pct >= 0 AND progress_pct <= 100),
+            report_note TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rd_budget_items (
+            budget_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id) ON DELETE CASCADE,
+            category TEXT NOT NULL,
+            description TEXT NOT NULL,
+            allocated_vnd REAL NOT NULL CHECK(allocated_vnd >= 0),
+            spent_vnd REAL NOT NULL DEFAULT 0.0 CHECK(spent_vnd >= 0),
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rd_scientific_outputs (
+            output_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id) ON DELETE CASCADE,
+            output_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            journal_or_code TEXT NOT NULL DEFAULT '',
+            published_date TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL DEFAULT '',
+            author_id TEXT NOT NULL REFERENCES users(user_id),
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rd_lifecycle_history (
+            history_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES rd_projects(project_id) ON DELETE CASCADE,
+            actor_id TEXT NOT NULL REFERENCES users(user_id),
+            from_state TEXT NOT NULL,
+            to_state TEXT NOT NULL,
+            comment TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_rd_members_proj ON rd_project_members(project_id);
+        CREATE INDEX IF NOT EXISTS idx_rd_milestones_proj ON rd_project_milestones(project_id);
+        CREATE INDEX IF NOT EXISTS idx_rd_budget_proj ON rd_budget_items(project_id);
+        CREATE INDEX IF NOT EXISTS idx_rd_outputs_proj ON rd_scientific_outputs(project_id);
 
         CREATE TABLE IF NOT EXISTS agent_traces (
             trace_id TEXT PRIMARY KEY,
@@ -259,4 +354,20 @@ def init_schema(conn: sqlite3.Connection):
         );
         """
     )
+    # Tự động nâng cấp lược đồ an toàn (Auto-Migration) nếu tệp SQLite cũ thiếu cột mới trong rd_projects
+    existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(rd_projects)").fetchall()}
+    migrations = [
+        ("project_level", "TEXT NOT NULL DEFAULT 'CAP_CONG_TY'"),
+        ("research_year", "INTEGER NOT NULL DEFAULT 2026"),
+        ("lifecycle_state", "TEXT NOT NULL DEFAULT 'IN_PROGRESS'"),
+        ("start_date", "TEXT NOT NULL DEFAULT '2026-01-15'"),
+        ("end_date", "TEXT NOT NULL DEFAULT '2026-12-31'"),
+        ("extended_end_date", "TEXT"),
+        ("approved_budget_vnd", "REAL NOT NULL DEFAULT 0.0"),
+        ("review_comment", "TEXT NOT NULL DEFAULT ''"),
+        ("created_at", "TEXT NOT NULL DEFAULT ''"),
+    ]
+    for col_name, col_ddl in migrations:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE rd_projects ADD COLUMN {col_name} {col_ddl};")
     conn.commit()

@@ -103,6 +103,9 @@ def seed_all(reset: bool = True, db_path: Path = None):
             "Nghiên cứu & Tối ưu Kit Tách chiết DNA/RNA Hạt từ Tự động Đa Nền Mẫu",
             "Kit Tách chiết Hạt từ",
             "NEW_RD",
+            "CAP_CONG_TY",
+            2026,
+            "IN_PROGRESS",
             "NV-ABT-03",
             1,
             "ACTIVE",
@@ -121,6 +124,12 @@ def seed_all(reset: bool = True, db_path: Path = None):
                 "SOP-EXTR-05: Đánh giá độ ổn định tăng tốc 37°C & vận chuyển",
             ], ensure_ascii=False),
             "NAS-PRJ-IVD-EXTR",
+            "2026-01-15",
+            "2026-12-31",
+            None,
+            350_000_000.0,
+            "Hội đồng R&D phê duyệt đề cương thuyết minh và cấp kinh phí đợt 1.",
+            "2026-01-15T08:30:00+07:00",
             "2026-12-05T09:30:00+07:00",
         ),
         (
@@ -128,6 +137,9 @@ def seed_all(reset: bool = True, db_path: Path = None):
             "Phát triển Kit Multiplex RT-qPCR 4 Kênh Màu Kèm Chứng Nội Nội Sinh",
             "Kit Chẩn đoán Phân tử PCR/qPCR",
             "NEW_RD",
+            "CAP_BO_SO",
+            2026,
+            "UNDER_REVIEW",
             "NV-ABT-06",
             2,
             "ACTIVE",
@@ -143,6 +155,12 @@ def seed_all(reset: bool = True, db_path: Path = None):
                 "SOP-QPCR-03: Thẩm định độ đặc hiệu phân tích & LoD 95% (Probit)",
             ], ensure_ascii=False),
             "NAS-PRJ-QPCR-VET",
+            "2026-02-01",
+            "2026-12-31",
+            None,
+            480_000_000.0,
+            "Phòng QLKH đã tiếp nhận hồ sơ thuyết minh mở rộng cấp Sở, đang trình Hội đồng xét duyệt.",
+            "2026-02-01T09:00:00+07:00",
             "2026-12-04T15:10:00+07:00",
         ),
         (
@@ -150,6 +168,9 @@ def seed_all(reset: bool = True, db_path: Path = None):
             "Tinh sạch & Ổn định Chế phẩm Proteinase K Lỏng Bền Nhiệt Độ Phòng (20 mg/mL)",
             "Protein & Enzyme Tái tổ hợp",
             "NEW_RD",
+            "CAP_CONG_TY",
+            2026,
+            "MIDTERM_REPORTED",
             "NV-ABT-05",
             3,
             "ACTIVE",
@@ -165,6 +186,12 @@ def seed_all(reset: bool = True, db_path: Path = None):
                 "SOP-PROT-03: Thử nghiệm lão hóa cấp tốc 37°C / 45°C",
             ], ensure_ascii=False),
             "NAS-PRJ-IVD-EXTR",
+            "2026-01-10",
+            "2026-12-28",
+            None,
+            280_000_000.0,
+            "Đã nộp báo cáo giữa kỳ đạt chỉ tiêu hoạt lực >= 32 U/mg; lưu ý theo dõi sát trần kinh phí hóa chất sắc ký.",
+            "2026-01-10T08:00:00+07:00",
             "2026-12-03T11:20:00+07:00",
         ),
         (
@@ -172,6 +199,9 @@ def seed_all(reset: bool = True, db_path: Path = None):
             "Phát triển Hóa chất Xét nghiệm Sinh hóa Động học Đo Quang UV-Vis 2 Thuốc thử (R1/R2)",
             "Kit Sinh hóa",
             "NEW_RD",
+            "CAP_CONG_TY",
+            2026,
+            "IN_PROGRESS",
             "NV-ABT-04",
             2,
             "ACTIVE",
@@ -187,6 +217,12 @@ def seed_all(reset: bool = True, db_path: Path = None):
                 "SOP-BIO-03: Khảo sát các chất gây nhiễu nội sinh (CLSI EP07)",
             ], ensure_ascii=False),
             "NAS-PRJ-IVD-EXTR",
+            "2026-02-10",
+            "2026-12-25",
+            None,
+            240_000_000.0,
+            "Đang triển khai khảo sát nhiễu nội sinh theo CLSI EP07.",
+            "2026-02-10T09:00:00+07:00",
             "2026-12-02T16:00:00+07:00",
         ),
         (
@@ -194,6 +230,9 @@ def seed_all(reset: bool = True, db_path: Path = None):
             "[Cải tiến ECR] Nâng cấp Đệm Rửa Wash Buffer 2 Giảm Thời gian Làm khô Ethanol Trên Máy Tự động",
             "Kit Tách chiết Hạt từ",
             "ECR_IMPROVEMENT",
+            "CAI_TIEN_ECR",
+            2026,
+            "MIDTERM_REPORTED",
             "NV-ABT-07",
             3,
             "ACTIVE",
@@ -207,6 +246,12 @@ def seed_all(reset: bool = True, db_path: Path = None):
                 "SOP-ECR-02: Kiểm tra tồn dư dung môi bay hơi & thẩm định 3 lô Pilot",
             ], ensure_ascii=False),
             "NAS-PRJ-IVD-EXTR",
+            "2026-03-01",
+            "2026-12-30",
+            None,
+            95_000_000.0,
+            "Đã hoàn thành đối đầu 30 mẫu thực địa đạt 100% tiêu chí.",
+            "2026-03-01T08:30:00+07:00",
             "2026-12-05T14:00:00+07:00",
         ),
         (
@@ -214,6 +259,9 @@ def seed_all(reset: bool = True, db_path: Path = None):
             "[Cải tiến ECR] Bổ sung Chất Chỉ thị Màu Trực quan Vào MasterMix PCR Chống Nhầm Giếng",
             "Kit Chẩn đoán Phân tử PCR/qPCR",
             "ECR_IMPROVEMENT",
+            "CAI_TIEN_ECR",
+            2026,
+            "PENDING_ACCEPTANCE",
             "NV-ABT-02",
             4,
             "ACTIVE",
@@ -227,10 +275,112 @@ def seed_all(reset: bool = True, db_path: Path = None):
                 "SOP-ECR-04: Chạy thẩm định lô chuyển giao sản xuất (Gate 4)",
             ], ensure_ascii=False),
             "NAS-PRJ-QPCR-VET",
+            "2026-01-20",
+            "2026-12-20",
+            None,
+            110_000_000.0,
+            "Chủ nhiệm đã nộp đủ 3 lô Pilot và báo cáo tổng kết, chờ Hội đồng nghiệm thu chính thức.",
+            "2026-01-20T08:00:00+07:00",
             "2026-12-01T10:00:00+07:00",
         ),
     ]
-    conn.executemany("INSERT OR REPLACE INTO rd_projects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rd_projects)
+    conn.executemany(
+        "INSERT OR REPLACE INTO rd_projects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rd_projects,
+    )
+
+    # 1. Seed Nhân sự tham gia Đề tài (Tổng tỷ lệ đóng góp mỗi đề tài khớp chính xác 100%)
+    seed_members = [
+        ("MEM-0001", "RD-2026-001", "NV-ABT-03", "CHU_NHIEM", "Chủ trì thiết kế hệ đệm Lysis/Binding & điều phối thực nghiệm máy tự động", 55.0, "2026-01-15T08:30:00+07:00"),
+        ("MEM-0002", "RD-2026-001", "NV-ABT-07", "THANH_VIEN_CHINH", "Đánh giá độ tinh sạch A260/A280, OD600 hạt từ và thẩm định qPCR", 30.0, "2026-01-16T09:00:00+07:00"),
+        ("MEM-0003", "RD-2026-001", "NV-ABT-05", "THU_KY_KH", "Cung ứng Proteinase K nội bộ & kiểm soát hồ sơ ISO 13485", 15.0, "2026-01-16T09:30:00+07:00"),
+
+        ("MEM-0004", "RD-2026-002", "NV-ABT-06", "CHU_NHIEM", "Thiết kế mồi/probe Multiplex 4 kênh màu & tối ưu nhiệt động học", 60.0, "2026-02-01T09:00:00+07:00"),
+        ("MEM-0005", "RD-2026-002", "NV-ABT-02", "THANH_VIEN_CHINH", "Khảo sát DoE Gradient Annealing & độ ổn định MasterMix", 40.0, "2026-02-02T09:00:00+07:00"),
+
+        ("MEM-0006", "RD-2026-003", "NV-ABT-05", "CHU_NHIEM", "Chủ trì tinh sạch sắc ký FPLC & tối ưu đệm ổn định Ca2+/Polyol", 65.0, "2026-01-10T08:00:00+07:00"),
+        ("MEM-0007", "RD-2026-003", "NV-ABT-04", "THANH_VIEN_CHINH", "Đo động học hoạt lực enzyme & thử nghiệm lão hóa tăng tốc 37°C", 35.0, "2026-01-12T08:30:00+07:00"),
+
+        ("MEM-0008", "RD-2026-004", "NV-ABT-04", "CHU_NHIEM", "Chủ trì phối chế thuốc thử sinh hóa R1/R2 & đánh giá tuyến tính UV-Vis", 70.0, "2026-02-10T09:00:00+07:00"),
+        ("MEM-0009", "RD-2026-004", "NV-ABT-03", "KY_THUAT_VIEN", "Vận hành máy đọc vi thể Microplate & quản lý dữ liệu chuẩn CLSI EP07", 30.0, "2026-02-12T09:00:00+07:00"),
+
+        ("MEM-0010", "ECR-2026-001", "NV-ABT-07", "CHU_NHIEM", "Chủ trì khảo sát hệ dung môi Wash Buffer 2 & chạy đối đầu 30 mẫu", 65.0, "2026-03-01T08:30:00+07:00"),
+        ("MEM-0011", "ECR-2026-001", "NV-ABT-03", "THANH_VIEN_CHINH", "Tối ưu chương trình sấy hạt từ trên máy EQ-EXTR-01", 35.0, "2026-03-02T09:00:00+07:00"),
+
+        ("MEM-0012", "ECR-2026-002", "NV-ABT-02", "CHU_NHIEM", "Chủ trì sàng lọc chất chỉ thị màu trơ quang học & chuyển giao 3 lô Pilot", 60.0, "2026-01-20T08:00:00+07:00"),
+        ("MEM-0013", "ECR-2026-002", "NV-ABT-06", "THANH_VIEN_CHINH", "Kiểm định phổ nhiễu nền RFU đa kênh FAM/VIC & LoD95%", 40.0, "2026-01-21T08:30:00+07:00"),
+    ]
+    conn.executemany("INSERT OR REPLACE INTO rd_project_members VALUES (?, ?, ?, ?, ?, ?, ?)", seed_members)
+
+    # 2. Seed Mốc tiến độ & Báo cáo (Milestones — có 1 mốc quá hạn ở RD-2026-004 để kiểm thử cảnh báo trễ hạn)
+    seed_milestones = [
+        ("MS-0001", "RD-2026-001", "Hoàn thành Đề cương PR-02 & Sàng lọc 4 dòng hạt từ", 1, "2026-04-30", "COMPLETED", 100, "Đã chọn dòng hạt từ M2 (1.0 µm), ban hành 5 SOP khảo sát.", "2026-04-28T16:00:00+07:00"),
+        ("MS-0002", "RD-2026-001", "Tối ưu ma trận DoE đệm Lysis/Wash & khử tồn dư OD600", 2, "2026-09-30", "IN_PROGRESS", 75, "Đang hoàn tất lặp lại liên lô trên nền mẫu đờm và huyết tương.", "2026-12-05T09:30:00+07:00"),
+        ("MS-0003", "RD-2026-001", "Thẩm định hiệu năng phân tích Gate 3 & Hồ sơ nghiệm thu", 3, "2026-12-25", "PENDING", 15, "Chuẩn bị mẫu chuẩn tham chiếu cho thẩm định LoD.", "2026-12-05T09:30:00+07:00"),
+
+        ("MS-0004", "RD-2026-002", "Thiết kế in-silico 12 oligo Multiplex & Thuyết minh cấp Sở", 1, "2026-05-15", "COMPLETED", 100, "Hoàn thành thẩm định nhiệt động học SantaLucia.", "2026-05-12T14:00:00+07:00"),
+        ("MS-0005", "RD-2026-002", "Khảo sát DoE Gradient Annealing 4 kênh màu", 2, "2026-12-28", "IN_PROGRESS", 60, "Đạt hiệu suất E = 98.4%, đang chờ Hội đồng duyệt mở rộng.", "2026-12-04T15:00:00+07:00"),
+
+        ("MS-0006", "RD-2026-003", "Tối ưu quy trình sắc ký FPLC đạt độ tinh khiết >= 95%", 2, "2026-06-30", "COMPLETED", 100, "SDS-PAGE một băng duy nhất, hoạt lực 32.5 U/mg.", "2026-06-28T11:00:00+07:00"),
+        ("MS-0007", "RD-2026-003", "Báo cáo giữa kỳ & Thử nghiệm lão hóa cấp tốc 37°C", 3, "2026-12-20", "COMPLETED", 100, "Giữ 94.2% hoạt lực sau 14 ngày ở 37°C.", "2026-12-03T11:20:00+07:00"),
+
+        ("MS-0008", "RD-2026-004", "Khảo sát động học phản ứng bậc không R1/R2", 1, "2026-05-20", "COMPLETED", 100, "Đạt khoảng tuyến tính r = 0.998.", "2026-05-18T15:00:00+07:00"),
+        ("MS-0009", "RD-2026-004", "Khảo sát chất gây nhiễu nội sinh Bilirubin/Lipemia (CLSI EP07)", 2, "2026-09-15", "IN_PROGRESS", 65, "Đang bổ sung lô huyết thanh nhiễu Lipemia cao (mốc cần đôn đốc tiến độ).", "2026-12-02T16:00:00+07:00"),
+
+        ("MS-0010", "ECR-2026-001", "Khảo sát 3 công thức Wash Buffer 2 bay hơi nhanh", 2, "2026-08-15", "COMPLETED", 100, "Chốt công thức WB2-B khô hạt từ sau 2.5 phút.", "2026-08-12T15:00:00+07:00"),
+        ("MS-0011", "ECR-2026-001", "Thẩm định đối đầu 30 mẫu thực địa & Báo cáo giữa kỳ", 3, "2026-12-22", "COMPLETED", 100, "30/30 mẫu tương đồng 100%, CV = 1.4%.", "2026-12-05T14:00:00+07:00"),
+
+        ("MS-0012", "ECR-2026-002", "Thẩm định quang học không nhiễu nền RFU & Lão hóa", 3, "2026-09-10", "COMPLETED", 100, "Lệch nền RFU +1.4% (< ngưỡng 3%).", "2026-09-09T16:00:00+07:00"),
+        ("MS-0013", "ECR-2026-002", "Sản xuất 3 lô Pilot (LOT-P01..P03) & Hồ sơ nghiệm thu", 4, "2026-12-05", "COMPLETED", 100, "CV liên lô = 1.65%, hoàn tất Master BMR & COA.", "2026-12-05T17:00:00+07:00"),
+    ]
+    conn.executemany("INSERT OR REPLACE INTO rd_project_milestones VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_milestones)
+
+    # 3. Seed Dự toán & Giải ngân Kinh phí (Tổng phân bổ khớp 100% dự toán được duyệt; RD-2026-003 giải ngân 89.3% cảnh báo sát trần)
+    seed_budgets = [
+        ("BDG-0001", "RD-2026-001", "HOA_CHAT_VAT_TU", "Hạt từ Silanol/Carboxyl 4 dòng, muối Guanidine & cột chuẩn đối chiếu", 190_000_000.0, 125_000_000.0, "2026-12-05T09:30:00+07:00"),
+        ("BDG-0002", "RD-2026-001", "THUE_THIET_BI_KIEM_DINH", "Hiệu chuẩn máy tách chiết tự động & vật tư đĩa 96 deep-well", 70_000_000.0, 42_000_000.0, "2026-12-05T09:30:00+07:00"),
+        ("BDG-0003", "RD-2026-001", "CONG_LAO_DONG_KH", "Phụ cấp thực nghiệm sàng lọc & thẩm định đa nền mẫu", 65_000_000.0, 38_000_000.0, "2026-12-05T09:30:00+07:00"),
+        ("BDG-0004", "RD-2026-001", "CONG_BO_SHTT_KHAC", "Chi phí đăng ký lưu hành trang thiết bị IVD Loại A & công bố quy trình", 25_000_000.0, 5_000_000.0, "2026-12-05T09:30:00+07:00"),
+
+        ("BDG-0005", "RD-2026-002", "HOA_CHAT_VAT_TU", "Tổng hợp 12 oligo Probe TaqMan 4 kênh màu & Reverse Transcriptase", 280_000_000.0, 95_000_000.0, "2026-12-04T15:00:00+07:00"),
+        ("BDG-0006", "RD-2026-002", "THUE_THIET_BI_KIEM_DINH", "Đối chiếu mẫu chuẩn ngoại kiểm quốc tế & khấu hao qPCR", 110_000_000.0, 30_000_000.0, "2026-12-04T15:00:00+07:00"),
+        ("BDG-0007", "RD-2026-002", "CONG_LAO_DONG_KH", "Công lao động nghiên cứu viên & hội đồng chuyên môn", 90_000_000.0, 25_000_000.0, "2026-12-04T15:00:00+07:00"),
+
+        ("BDG-0008", "RD-2026-003", "HOA_CHAT_VAT_TU", "Nhựa sắc ký FPLC trao đổi ion, cơ chất Hemoglobin & hệ đệm Polyol", 175_000_000.0, 162_000_000.0, "2026-12-03T11:20:00+07:00"),
+        ("BDG-0009", "RD-2026-003", "CONG_LAO_DONG_KH", "Công tinh sạch lô enzyme & kiểm nghiệm tạp nhiễm Nuclease", 105_000_000.0, 88_000_000.0, "2026-12-03T11:20:00+07:00"),
+
+        ("BDG-0010", "RD-2026-004", "HOA_CHAT_VAT_TU", "Cơ chất sinh hóa độ tinh khiết cao, chuẩn hiệu chuẩn & huyết thanh kiểm chứng", 150_000_000.0, 84_000_000.0, "2026-12-02T16:00:00+07:00"),
+        ("BDG-0011", "RD-2026-004", "CONG_LAO_DONG_KH", "Công lao động khảo sát động học & nhiễu CLSI EP07", 90_000_000.0, 46_000_000.0, "2026-12-02T16:00:00+07:00"),
+
+        ("BDG-0012", "ECR-2026-001", "HOA_CHAT_VAT_TU", "Dung môi tinh khiết phân tích & vật tư chạy đối đầu 30 mẫu thực địa", 60_000_000.0, 39_000_000.0, "2026-12-05T14:00:00+07:00"),
+        ("BDG-0013", "ECR-2026-001", "CONG_LAO_DONG_KH", "Công thử nghiệm cải tiến ECR & cập nhật hồ sơ kỹ thuật", 35_000_000.0, 21_000_000.0, "2026-12-05T14:00:00+07:00"),
+
+        ("BDG-0014", "ECR-2026-002", "HOA_CHAT_VAT_TU", "Thuốc nhuộm trơ quang học chuẩn sinh học phân tử & nguyên liệu 3 lô Pilot", 75_000_000.0, 68_000_000.0, "2026-12-05T17:00:00+07:00"),
+        ("BDG-0015", "ECR-2026-002", "CONG_LAO_DONG_KH", "Công pha chế Pilot, đo QC liên lô & biên soạn tờ HDSD mới", 35_000_000.0, 29_000_000.0, "2026-12-05T17:00:00+07:00"),
+    ]
+    conn.executemany("INSERT OR REPLACE INTO rd_budget_items VALUES (?, ?, ?, ?, ?, ?, ?)", seed_budgets)
+
+    # 4. Seed Sản phẩm Khoa học & Hồ sơ Nghiệm thu (Scientific Outputs)
+    seed_outputs = [
+        ("OUT-0001", "RD-2026-001", "QUY_TRINH_SOP", "Bộ 05 Quy trình SOP Khảo sát & Tối ưu Tách chiết Hạt từ Đa Nền mẫu (PR-02 v1.1)", "ISO-SOP-EXTR-2026", "2026-04-28", "NAS://RD-2026-001/01_Gate1_De_Cuong/PR-02_v1.1.docx", "NV-ABT-03", "2026-04-28T16:30:00+07:00"),
+        ("OUT-0002", "RD-2026-003", "SAN_PHAM_KIT_MAU", "Chế phẩm Proteinase K Lỏng 20 mg/mL bền nhiệt độ phòng (Lô ENZ-PK-LOT02)", "COA-PK-2026-02", "2026-11-20", "NAS://RD-2026-003/03_Gate3_Tham_Dinh/COA_ProteinaseK_20mgmL.pdf", "NV-ABT-05", "2026-11-20T14:00:00+07:00"),
+        ("OUT-0003", "RD-2026-003", "BAI_BAO_KHOA_HOC", "Nghiên cứu ổn định hoạt lực Proteinase K tái tổ hợp trong hệ đệm Ca2+/Polyol không cần bảo quản lạnh sâu", "Tạp chí Công nghệ Sinh học Ứng dụng (Bản thảo đã nhận đăng)", "2026-12-01", "NAS://RD-2026-003/Publications/Manuscript_PK_Stability_2026.pdf", "NV-ABT-05", "2026-12-01T10:00:00+07:00"),
+        ("OUT-0004", "ECR-2026-001", "QUY_TRINH_SOP", "Quy trình Cải tiến Đệm Rửa Wash Buffer 2 WB2-B rút ngắn 28% thời gian tách chiết tự động", "ECR-WB2B-2026", "2026-12-05", "NAS://ECR-2026-001/03_Gate3_Tham_Dinh/SideBySide_30Samples_Summary.xlsx", "NV-ABT-07", "2026-12-05T15:10:00+07:00"),
+        ("OUT-0005", "ECR-2026-002", "SAN_PHAM_KIT_MAU", "03 Lô Sản xuất Pilot MasterMix PCR Chỉ thị Màu (LOT-P01, LOT-P02, LOT-P03 — 15.000 phản ứng)", "BMR-MMX-COLOR-04", "2026-12-04", "NAS://ECR-2026-002/04_Gate4_Pilot_BMR/Pilot_3Lots_QC_Summary.xlsx", "NV-ABT-02", "2026-12-04T17:00:00+07:00"),
+        ("OUT-0006", "ECR-2026-002", "BAO_CAO_NGHIEM_THU", "Báo cáo Tổng kết Thẩm định & Hồ sơ Đề nghị Nghiệm thu Đề tài Cải tiến ECR-2026-002", "BCNT-ECR-2026-002", "2026-12-05", "NAS://ECR-2026-002/04_Gate4_Pilot_BMR/Final_Acceptance_Dossier_ECR002.pdf", "NV-ABT-02", "2026-12-05T17:30:00+07:00"),
+    ]
+    conn.executemany("INSERT OR REPLACE INTO rd_scientific_outputs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", seed_outputs)
+
+    # 5. Seed Nhật ký Chuyển Trạng thái Vòng đời NCKH (Lifecycle Audit Trail)
+    seed_lifecycle_hist = [
+        ("LCH-0001", "RD-2026-001", "NV-ABT-03", "DRAFT", "SUBMITTED", "Chủ nhiệm nộp thuyết minh đề tài & dự toán 350 triệu VNĐ.", "2026-01-16T09:00:00+07:00"),
+        ("LCH-0002", "RD-2026-001", "NV-ABT-01", "UNDER_REVIEW", "APPROVED", "Hội đồng R&D thông qua thuyết minh và phê duyệt kinh phí.", "2026-01-20T14:00:00+07:00"),
+        ("LCH-0003", "RD-2026-001", "NV-ABT-03", "APPROVED", "IN_PROGRESS", "Bắt đầu triển khai thực nghiệm theo tiến độ.", "2026-01-22T08:30:00+07:00"),
+        ("LCH-0004", "RD-2026-002", "NV-ABT-06", "DRAFT", "SUBMITTED", "Nộp hồ sơ đăng ký đề tài Multiplex RT-qPCR 4 kênh màu.", "2026-11-28T10:00:00+07:00"),
+        ("LCH-0005", "RD-2026-002", "NV-ABT-03", "SUBMITTED", "UNDER_REVIEW", "Phòng QLKH kiểm tra hợp lệ 100% nhân sự & dự toán, chuyển Hội đồng phản biện.", "2026-12-01T09:00:00+07:00"),
+        ("LCH-0006", "ECR-2026-002", "NV-ABT-02", "MIDTERM_REPORTED", "PENDING_ACCEPTANCE", "Đã hoàn thành 3 lô Pilot và báo cáo tổng kết, kính trình Hội đồng nghiệm thu.", "2026-12-05T17:35:00+07:00"),
+    ]
+    conn.executemany("INSERT OR REPLACE INTO rd_lifecycle_history VALUES (?, ?, ?, ?, ?, ?, ?)", seed_lifecycle_hist)
 
     exp_logs = [
         # --- RD-2026-001 (Hiện ở Gate 1: có lịch sử Gate 0 đã xong + Gate 1 đang thực hiện) ---
@@ -420,6 +570,10 @@ def seed_all(reset: bool = True, db_path: Path = None):
         "policies": conn.execute("SELECT COUNT(*) FROM policies").fetchone()[0],
         "assets_and_apps": conn.execute("SELECT COUNT(*) FROM assets_and_apps").fetchone()[0],
         "rd_projects": conn.execute("SELECT COUNT(*) FROM rd_projects").fetchone()[0],
+        "rd_project_members": conn.execute("SELECT COUNT(*) FROM rd_project_members").fetchone()[0],
+        "rd_project_milestones": conn.execute("SELECT COUNT(*) FROM rd_project_milestones").fetchone()[0],
+        "rd_budget_items": conn.execute("SELECT COUNT(*) FROM rd_budget_items").fetchone()[0],
+        "rd_scientific_outputs": conn.execute("SELECT COUNT(*) FROM rd_scientific_outputs").fetchone()[0],
         "rd_experiment_logs": conn.execute("SELECT COUNT(*) FROM rd_experiment_logs").fetchone()[0],
         "tickets": conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0],
     }

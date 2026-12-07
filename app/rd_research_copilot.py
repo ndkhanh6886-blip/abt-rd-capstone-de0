@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import docx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Cm, Pt, RGBColor
+from docx.shared import Pt
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -91,7 +91,12 @@ def create_fm01_template_bytes() -> bytes:
 
 
 def parse_uploaded_fm01_xlsx(file_bytes: bytes) -> Dict[str, Any]:
-    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    if not file_bytes or len(file_bytes) < 64:
+        raise ValueError("Tệp tải lên rỗng hoặc không phải định dạng Excel (.xlsx) hợp lệ.")
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    except Exception as exc:
+        raise ValueError("Không thể đọc tệp Excel FM-01. Vui lòng sử dụng đúng biểu mẫu .xlsx chuẩn.") from exc
     ws = wb.active
     kv: Dict[str, str] = {}
     for r in range(2, ws.max_row + 1):
@@ -1102,28 +1107,18 @@ def _apply_canvas_directives(raw_reply: str, current_canvas_markdown: str) -> Tu
     return chat_only, new_canvas, canvas_updated
 
 
-def stream_interactive_coauthor_turn(
+def _build_coauthor_prompt_and_messages(
     project: Dict[str, Any],
     gate_number: int,
     user_message: str,
-    current_doc_title: str,
+    doc_title: str,
     current_canvas_markdown: str,
     chat_history: List[Dict[str, Any]],
     author_name: str,
-):
-    """Stream từng cụm chữ trực tiếp từ Claude API về trình duyệt (không bao giờ bị chờ trắng màn hình hay timeout Cloud)."""
-    llm_mode, model_name = resolve_effective_llm_mode()
+) -> Tuple[str, List[Dict[str, str]]]:
+    """Hàm dùng chung duy nhất (DRY) xây dựng System Prompt & lịch sử hội thoại cho cả Streaming và Sync Co-Author."""
     pid = project["project_id"]
     bp = STAGE_GATE_BLUEPRINTS.get(int(gate_number), STAGE_GATE_BLUEPRINTS[1])
-    doc_title = (current_doc_title or "").strip() or get_default_gate_doc_title(pid, gate_number)
-
-    if llm_mode != "anthropic":
-        res = run_interactive_coauthor_turn(project, gate_number, user_message, doc_title, current_canvas_markdown, chat_history, author_name)
-        yield res
-        return
-
-    import anthropic
-
     logs_brief = [
         {"gate": l["gate_number"], "sop": l["sop_code"], "batch": l["batch_title"], "metrics": l["measured_metrics"]}
         for l in (project.get("experiment_logs") or [])[:6]
@@ -1141,7 +1136,8 @@ def stream_interactive_coauthor_turn(
         "   - TRƯỜNG HỢP B (Canvas ĐÃ CÓ nội dung và người dùng yêu cầu BỔ SUNG thêm mục/bảng mới): KHÔNG chép lại toàn bộ bài! Chỉ xuất phần nối thêm trong:\n"
         "     <APPEND_CANVAS>\n## Mục / Bảng bổ sung mới...\n</APPEND_CANVAS>\n"
         "   - TRƯỜNG HỢP C (Canvas ĐÃ CÓ nội dung và người dùng yêu cầu SỬA đoạn/thông số cụ thể): Dùng 1 hoặc nhiều khối tìm-thay:\n"
-        "     <EDIT_CANVAS><FIND>đoạn gốc</FIND><REPLACE>đoạn mới</REPLACE></EDIT_CANVAS>"
+        "     <EDIT_CANVAS><FIND>đoạn gốc</FIND><REPLACE>đoạn mới</REPLACE></EDIT_CANVAS>\n"
+        "(Lưu ý: Ở Gate 2 thiết kế DoE/BM-LAB, hãy dùng bảng Markdown có cột SAMPLE_ID | GROUP_ID | SAMPLE_ROLE | FAC__... | RESP__... để xuất Excel chuẩn)."
     )
     api_messages: List[Dict[str, str]] = [
         {"role": ("user" if m.get("role") == "user" else "assistant"), "content": m.get("content", "")}
@@ -1153,14 +1149,48 @@ def stream_interactive_coauthor_turn(
             f"--- BỐI CẢNH DỰ ÁN & CỔNG HIỆN TẠI ---\n"
             f"- Dự án: {pid} — {project['title']} (Mảng: {project['product_line']})\n"
             f"- Mục tiêu: {project['objective_summary']} | KPIs: {json.dumps(project.get('kpi_targets', []), ensure_ascii=False)}\n"
+            f"- Các SOP hiện có: {json.dumps(project.get('sops', []), ensure_ascii=False)}\n"
             f"- Dữ liệu thực nghiệm gần nhất: {json.dumps(logs_brief, ensure_ascii=False)}\n"
-            f"- Cổng hiện tại: {bp['name']} | Tài liệu: {doc_title}\n\n"
+            f"- Cổng hiện tại: {bp['name']} | Hồ sơ bắt buộc: {json.dumps(bp['deliverables'], ensure_ascii=False)} | Tài liệu: {doc_title}\n\n"
             f"--- BẢN THẢO HIỆN TẠI TRÊN CANVAS ---\n"
             f"{current_canvas_markdown.strip() if current_canvas_markdown.strip() else '(Chưa có bản thảo — đang trống)'}\n"
             f"--- KẾT THÚC BẢN THẢO ---\n\n"
             f"YÊU CẦU / Ý KIẾN CỦA NGHIÊN CỨU VIÊN ({author_name}):\n{user_message}"
         ),
     })
+    return sys_prompt, api_messages
+
+
+def stream_interactive_coauthor_turn(
+    project: Dict[str, Any],
+    gate_number: int,
+    user_message: str,
+    current_doc_title: str,
+    current_canvas_markdown: str,
+    chat_history: List[Dict[str, Any]],
+    author_name: str,
+):
+    """Stream từng cụm chữ trực tiếp từ Claude API về trình duyệt (không bao giờ bị chờ trắng màn hình hay timeout Cloud)."""
+    llm_mode, model_name = resolve_effective_llm_mode()
+    pid = project["project_id"]
+    doc_title = (current_doc_title or "").strip() or get_default_gate_doc_title(pid, gate_number)
+
+    if llm_mode != "anthropic":
+        res = run_interactive_coauthor_turn(project, gate_number, user_message, doc_title, current_canvas_markdown, chat_history, author_name)
+        yield res
+        return
+
+    import anthropic
+
+    sys_prompt, api_messages = _build_coauthor_prompt_and_messages(
+        project=project,
+        gate_number=gate_number,
+        user_message=user_message,
+        doc_title=doc_title,
+        current_canvas_markdown=current_canvas_markdown,
+        chat_history=chat_history,
+        author_name=author_name,
+    )
 
     client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=180.0)
     buf = ""
@@ -1205,71 +1235,25 @@ def run_interactive_coauthor_turn(
     chat_history: List[Dict[str, Any]],
     author_name: str,
 ) -> Dict[str, Any]:
-    """
-    Thực hiện 1 lượt trao đổi tương tác đa vòng giữa Nghiên cứu viên và Chuyên gia AI Claude:
-    - AI đọc ngữ cảnh dự án, nhật ký thực nghiệm đã tải lên, lịch sử hội thoại và bản thảo hiện tại trên Canvas
-      (bao gồm cả những chỗ nghiên cứu viên vừa tự tay gõ sửa!).
-    - AI phản biện chuyên môn, gợi ý các thông số cần cân nhắc, hỏi ngược những điểm cần làm rõ VÀ cập nhật
-      bản thảo bên trong cặp thẻ <DOCUMENT_CANVAS>...</DOCUMENT_CANVAS> khi cần khởi tạo hoặc chỉnh sửa tài liệu.
-    """
+    """Thực hiện 1 lượt trao đổi tương tác đa vòng giữa Nghiên cứu viên và Chuyên gia AI Claude."""
     llm_mode, model_name = resolve_effective_llm_mode()
     pid = project["project_id"]
     bp = STAGE_GATE_BLUEPRINTS.get(int(gate_number), STAGE_GATE_BLUEPRINTS[1])
     doc_title = (current_doc_title or "").strip() or get_default_gate_doc_title(pid, gate_number)
 
-    logs_brief = [
-        {
-            "gate": l["gate_number"],
-            "sop": l["sop_code"],
-            "batch": l["batch_title"],
-            "metrics": l["measured_metrics"],
-        }
-        for l in (project.get("experiment_logs") or [])[:6]
-    ]
-
     if llm_mode == "anthropic":
         import anthropic
 
         client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"], timeout=150.0)
-        sys_prompt = (
-            "Bạn là Chuyên gia Đồng Soạn Thảo & Phản Biện Khoa học R&D Y sinh Cấp cao (Principal R&D Co-Author) "
-            "tại Công ty TNHH Giải pháp Y sinh ABT (tuân thủ ISO 13485, CLSI & MIQE).\n"
-            "Bạn đang làm việc trực tiếp cùng nghiên cứu viên trên giao diện Đôi (Trái: Hội thoại trao đổi; Phải: Bản thảo tài liệu sống Editable Canvas).\n\n"
-            "NGUYÊN TẮC TƯƠNG TÁC NHANH & CHÍNH XÁC:\n"
-            "1. PHẦN TRAO ĐỔI CHUYÊN MÔN (ngoài thẻ, khoảng 4–8 dòng súc tích): Giải thích cơ sở khoa học/hóa lý của đề xuất/chỉnh sửa, "
-            "chỉ ra đánh đổi kỹ thuật và LUÔN đặt 2–3 câu hỏi gợi mở cụ thể để người dùng chọn hướng tinh chỉnh tiếp.\n"
-            "2. CƠ CHẾ CẬP NHẬT CANVAS TỐC ĐỘ CAO (Tôn trọng tuyệt đối chỉnh sửa tay của người dùng):\n"
-            "   - TRƯỜNG HỢP A (Canvas đang trống hoặc người dùng yêu cầu viết lại toàn bộ): Đặt bản thảo (khoảng 350–900 từ, có bảng Markdown | Cột 1 | Cột 2 |) trong:\n"
-            "     <DOCUMENT_CANVAS>\n...nội dung Markdown...\n</DOCUMENT_CANVAS>\n"
-            "   - TRƯỜNG HỢP B (Canvas ĐÃ CÓ nội dung và người dùng yêu cầu BỔ SUNG thêm mục/bảng mới): KHÔNG chép lại toàn bộ bài dài! Chỉ xuất phần mới cần nối thêm vào cuối trong:\n"
-            "     <APPEND_CANVAS>\n## Mục / Bảng bổ sung mới...\n</APPEND_CANVAS>\n"
-            "   - TRƯỜNG HỢP C (Canvas ĐÃ CÓ nội dung và người dùng yêu cầu SỬA một hoặc vài đoạn/thông số cụ thể): KHÔNG chép lại toàn bộ bài! Dùng 1 hoặc nhiều khối tìm-thay chính xác:\n"
-            "     <EDIT_CANVAS><FIND>đoạn văn bản gốc trong Canvas</FIND><REPLACE>đoạn văn bản mới đã chỉnh sửa</REPLACE></EDIT_CANVAS>\n"
-            "(Lưu ý: Ở Gate 2 thiết kế DoE/BM-LAB, hãy dùng bảng Markdown có cột SAMPLE_ID | GROUP_ID | SAMPLE_ROLE | FAC__... | RESP__... để xuất Excel chuẩn)."
+        sys_prompt, api_messages = _build_coauthor_prompt_and_messages(
+            project=project,
+            gate_number=gate_number,
+            user_message=user_message,
+            doc_title=doc_title,
+            current_canvas_markdown=current_canvas_markdown,
+            chat_history=chat_history,
+            author_name=author_name,
         )
-
-        api_messages: List[Dict[str, str]] = []
-        for m in chat_history[-8:]:
-            r = "user" if m.get("role") == "user" else "assistant"
-            txt = m.get("content", "")
-            if txt:
-                api_messages.append({"role": r, "content": txt})
-
-        canvas_context = (
-            f"--- BỐI CẢNH DỰ ÁN & CỔNG HIỆN TẠI ---\n"
-            f"- Dự án: {pid} — {project['title']} (Mảng: {project['product_line']})\n"
-            f"- Mục tiêu tổng thể: {project['objective_summary']}\n"
-            f"- KPIs mục tiêu: {json.dumps(project.get('kpi_targets', []), ensure_ascii=False)}\n"
-            f"- Các SOP hiện có: {json.dumps(project.get('sops', []), ensure_ascii=False)}\n"
-            f"- Dữ liệu thực nghiệm gần nhất của dự án: {json.dumps(logs_brief, ensure_ascii=False)}\n"
-            f"- Cổng đang làm việc: {bp['name']} | Hồ sơ bắt buộc: {json.dumps(bp['deliverables'], ensure_ascii=False)}\n"
-            f"- Tiêu đề tài liệu đang soạn: {doc_title}\n\n"
-            f"--- BẢN THẢO HIỆN TẠI TRÊN KHUNG SOẠN THẢO (CANVAS) ---\n"
-            f"{current_canvas_markdown.strip() if current_canvas_markdown.strip() else '(Chưa có bản thảo — đang trống)'}\n"
-            f"--- KẾT THÚC BẢN THẢO HIỆN TẠI ---\n\n"
-            f"YÊU CẦU / Ý KIẾN TRAO ĐỔI MỚI CỦA NGHIÊN CỨU VIÊN ({author_name}):\n{user_message}"
-        )
-        api_messages.append({"role": "user", "content": canvas_context})
 
         resp = client.messages.create(
             model=model_name,
@@ -1281,36 +1265,7 @@ def run_interactive_coauthor_turn(
         out_tok = getattr(resp.usage, "output_tokens", 0)
         raw_reply = "".join(b.text for b in resp.content if b.type == "text").strip()
 
-        m_full = re.search(r"<DOCUMENT_CANVAS>(.*?)(?:</DOCUMENT_CANVAS>|$)", raw_reply, flags=re.DOTALL)
-        m_apps = re.findall(r"<APPEND_CANVAS>(.*?)(?:</APPEND_CANVAS>|$)", raw_reply, flags=re.DOTALL)
-        m_edits = re.findall(r"<EDIT_CANVAS>\s*<FIND>(.*?)</FIND>\s*<REPLACE>(.*?)</REPLACE>\s*</EDIT_CANVAS>", raw_reply, flags=re.DOTALL)
-
-        new_canvas = current_canvas_markdown
-        canvas_updated = False
-
-        if m_full:
-            new_canvas = m_full.group(1).strip()
-            canvas_updated = True
-        else:
-            if m_edits:
-                for f_txt, r_txt in m_edits:
-                    if f_txt.strip() and f_txt.strip() in new_canvas:
-                        new_canvas = new_canvas.replace(f_txt.strip(), r_txt.strip(), 1)
-                        canvas_updated = True
-                    elif f_txt in new_canvas:
-                        new_canvas = new_canvas.replace(f_txt, r_txt, 1)
-                        canvas_updated = True
-            if m_apps:
-                for app_txt in m_apps:
-                    if app_txt.strip():
-                        new_canvas = (new_canvas.rstrip() + "\n\n" + app_txt.strip()).strip()
-                        canvas_updated = True
-
-        # Loại bỏ toàn bộ các thẻ kỹ thuật khỏi phần hội thoại hiển thị cho người dùng
-        chat_only = re.sub(r"<DOCUMENT_CANVAS>.*?(?:</DOCUMENT_CANVAS>|$)", "", raw_reply, flags=re.DOTALL)
-        chat_only = re.sub(r"<APPEND_CANVAS>.*?(?:</APPEND_CANVAS>|$)", "", chat_only, flags=re.DOTALL)
-        chat_only = re.sub(r"<EDIT_CANVAS>.*?(?:</EDIT_CANVAS>|$)", "", chat_only, flags=re.DOTALL).strip()
-
+        chat_only, new_canvas, canvas_updated = _apply_canvas_directives(raw_reply, current_canvas_markdown)
         if not chat_only:
             chat_only = "Tôi đã cập nhật trực tiếp nội dung vào khung Bản thảo bên phải theo yêu cầu của bạn. Bạn hãy xem qua và cho biết nếu muốn điều chỉnh thêm thông số nào nhé!"
 

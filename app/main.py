@@ -5,8 +5,10 @@ FastAPI Backend cho Đề 03: Trợ lý Xử lý Yêu cầu Nội bộ R&D (ABT 
 - Chống giả mạo `role` / `approver_id` từ client, chống tự phê duyệt (`POL-11`), chống Prompt Injection (`POL-12`).
 - Khóa băm SHA-256 của Payload khi phê duyệt (`POL-13`) và chống thực thi lặp qua `idempotency_key` (`POL-14`).
 """
+import datetime as dt
 import json
 import os
+import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -45,15 +47,36 @@ from app.db import (
     hash_password,
     init_schema,
     issue_backend_token,
+    next_numeric_id,
     normalize_ticket_fingerprint,
     now_iso,
     verify_backend_token,
+)
+from app.research_lifecycle import (
+    BUDGET_CATEGORY_LABELS_VI,
+    LIFECYCLE_LABELS_VI,
+    LOCKED_LIFECYCLE_STATES,
+    MEMBER_ROLE_LABELS_VI,
+    OUTPUT_TYPE_LABELS_VI,
+    PROJECT_LEVEL_LABELS_VI,
+    REVIEW_FROZEN_METADATA_STATES,
+    assert_can_contribute_execution,
+    assert_can_manage_structure,
+    assert_project_not_locked,
+    build_research_dashboard_analytics,
+    compute_project_governance_metrics,
+    execute_lifecycle_transition,
+    export_projects_report_csv,
+    get_allowed_actions_for_user,
+    get_effective_end_date,
+    get_user_project_relation,
 )
 from app.schemas import (
     ApprovalDecisionRequest,
     CoAuthorChatRequest,
     CreateExperimentLogRequest,
     CreateRDProjectRequest,
+    CreateScientificOutputRequest,
     CreateTicketRequest,
     ExecuteTicketRequest,
     ExportCanvasRequest,
@@ -61,10 +84,15 @@ from app.schemas import (
     GenerateProtocolRequest,
     LoginRequest,
     PrimerCheckRequest,
+    ProjectLifecycleTransitionRequest,
     RequestGateAdvanceRequest,
     SaveCanvasManualRequest,
     SupplementTicketRequest,
     UpdatePayloadRequest,
+    UpdateRDProjectRequest,
+    UpsertBudgetItemRequest,
+    UpsertProjectMemberRequest,
+    UpsertProjectMilestoneRequest,
 )
 from app.tools_and_algorithms import build_priority_sla_min_heap, tool_execute_controlled_action
 from scripts.seed_db import seed_all
@@ -81,8 +109,9 @@ def ensure_db_ready():
         init_schema(conn)
         cnt = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         prj_cnt = conn.execute("SELECT COUNT(*) FROM rd_projects").fetchone()[0]
+        mem_cnt = conn.execute("SELECT COUNT(*) FROM rd_project_members").fetchone()[0]
         conn.close()
-        if cnt == 0 or prj_cnt == 0:
+        if cnt == 0 or prj_cnt == 0 or mem_cnt == 0:
             seed_all(reset=True, db_path=db_file)
 
 
@@ -150,6 +179,16 @@ def create_app() -> FastAPI:
     @app.get("/")
     def serve_index():
         return FileResponse(str(static_dir / "index.html"))
+
+    @app.get("/favicon.ico")
+    def serve_favicon():
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+            '<rect width="64" height="64" rx="14" fill="#1e3a8a"/>'
+            '<text x="32" y="42" font-family="Arial,sans-serif" font-size="26" font-weight="bold" '
+            'text-anchor="middle" fill="#ffffff">ABT</text></svg>'
+        )
+        return Response(content=svg, media_type="image/svg+xml")
 
     @app.get("/api/system/status")
     def system_status(conn: sqlite3.Connection = Depends(get_db)):
@@ -289,15 +328,8 @@ def create_app() -> FastAPI:
                 detail="CHẶN GIẢ MẠO QUYỀN TỪ CLIENT: Danh tính & vai trò chỉ được xác định từ phiên đăng nhập phía Server!",
             )
 
-        # Sinh mã Ticket tăng dần an toàn
-        max_row = conn.execute("SELECT ticket_id FROM tickets ORDER BY ticket_id DESC LIMIT 1").fetchone()
-        next_num = 1
-        if max_row and max_row["ticket_id"].startswith("TCK-"):
-            try:
-                next_num = int(max_row["ticket_id"].split("-")[1]) + 1
-            except ValueError:
-                next_num = conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] + 1
-        ticket_id = f"TCK-{next_num:04d}"
+        # Sinh mã Ticket tăng dần an toàn theo giá trị số học
+        ticket_id = next_numeric_id(conn, "tickets", "ticket_id", "TCK-", pad=4)
 
         ts = now_iso()
         fp = normalize_ticket_fingerprint(current_user["user_id"], req.title, req.description)
@@ -716,12 +748,38 @@ def create_app() -> FastAPI:
     def _serialize_project(conn: sqlite3.Connection, row: sqlite3.Row, current_user: Dict[str, Any]) -> Dict[str, Any]:
         p = dict(row)
         pid = p["project_id"]
-        lead = conn.execute("SELECT full_name, specialty FROM users WHERE user_id = ?", (p["lead_user_id"],)).fetchone()
+        lead = conn.execute("SELECT full_name, specialty, department FROM users WHERE user_id = ?", (p["lead_user_id"],)).fetchone()
         p["lead_name"] = lead["full_name"] if lead else p["lead_user_id"]
         p["lead_specialty"] = lead["specialty"] if lead else ""
+        p["lead_department"] = lead["department"] if lead else ""
         p["current_gate_label"] = GATE_NAMES.get(int(p["current_gate"]), f"Gate {p['current_gate']}")
+        st_code = p.get("lifecycle_state") or "IN_PROGRESS"
+        lv_code = p.get("project_level") or ("CAI_TIEN_ECR" if p["project_type"] == "ECR_IMPROVEMENT" else "CAP_CONG_TY")
+        p["lifecycle_state"] = st_code
+        p["lifecycle_state_label"] = LIFECYCLE_LABELS_VI.get(st_code, st_code)
+        p["project_level"] = lv_code
+        p["project_level_label"] = PROJECT_LEVEL_LABELS_VI.get(lv_code, lv_code)
         p["kpi_targets"] = json.loads(p.get("kpi_targets_json") or "[]")
         p["sops"] = json.loads(p.get("sops_json") or "[]")
+
+        gov_bundle = compute_project_governance_metrics(conn, p)
+        p.update(gov_bundle)
+        p["allowed_lifecycle_actions"] = get_allowed_actions_for_user(conn, p, current_user)
+        rel = get_user_project_relation(conn, p, current_user)
+        is_locked = st_code in LOCKED_LIFECYCLE_STATES
+        is_review_frozen = st_code in REVIEW_FROZEN_METADATA_STATES
+        p["viewer_permissions"] = {
+            **rel,
+            "is_locked": is_locked,
+            "is_review_frozen": is_review_frozen,
+            "can_edit_structure": (not is_locked) and (not is_review_frozen) and (
+                rel["is_pi"] or rel["is_qlkh_support"] or rel["is_council_approver"]
+            ),
+            "can_contribute_execution": (not is_locked) and (
+                rel["is_member"] or rel["is_qlkh_support"] or rel["is_council_approver"]
+            ),
+            "can_delete_draft": (st_code == "DRAFT") and (rel["is_pi"] or rel["is_council_approver"]),
+        }
 
         logs = conn.execute(
             """SELECT l.*, u.full_name AS author_name
@@ -763,15 +821,75 @@ def create_app() -> FastAPI:
         p["linked_tickets"] = [_serialize_ticket(conn, tr) for tr in t_rows]
         return p
 
-    @app.get("/api/projects")
-    def list_rd_projects(
+    @app.get("/api/projects/dashboard")
+    def get_research_dashboard(
         current_user: Dict[str, Any] = Depends(get_current_user),
         conn: sqlite3.Connection = Depends(get_db),
     ):
-        rows = conn.execute("SELECT * FROM rd_projects ORDER BY updated_at DESC, project_id ASC").fetchall()
+        return build_research_dashboard_analytics(conn)
+
+    @app.get("/api/projects/export-csv")
+    def download_projects_csv_report(
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        csv_bytes = export_projects_report_csv(conn)
+        ts_tag = dt.datetime.now().strftime("%Y%m%d_%H%M")
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="Bao_Cao_Quan_Ly_NCKH_ABT_{ts_tag}.csv"'},
+        )
+
+    @app.get("/api/users")
+    def list_staff_directory(
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        rows = conn.execute(
+            "SELECT user_id, username, full_name, role, department, specialty FROM users ORDER BY user_id"
+        ).fetchall()
+        return {"users": [dict(r) for r in rows]}
+
+    @app.get("/api/projects")
+    def list_rd_projects(
+        q: Optional[str] = Query(default=None),
+        lifecycle_state: Optional[str] = Query(default=None),
+        project_level: Optional[str] = Query(default=None),
+        research_year: Optional[int] = Query(default=None),
+        lead_user_id: Optional[str] = Query(default=None),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        clauses = []
+        params = []
+        if lifecycle_state:
+            clauses.append("lifecycle_state = ?")
+            params.append(lifecycle_state.strip().upper())
+        if project_level:
+            clauses.append("project_level = ?")
+            params.append(project_level.strip().upper())
+        if research_year:
+            clauses.append("research_year = ?")
+            params.append(int(research_year))
+        if lead_user_id:
+            clauses.append("lead_user_id = ?")
+            params.append(lead_user_id.strip().upper())
+        if q and q.strip():
+            kw = f"%{q.strip()}%"
+            clauses.append("(project_id LIKE ? OR title LIKE ? OR product_line LIKE ? OR objective_summary LIKE ?)")
+            params.extend([kw, kw, kw, kw])
+
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = conn.execute(f"SELECT * FROM rd_projects {where_sql} ORDER BY updated_at DESC, project_id ASC", tuple(params)).fetchall()
         return {
             "gate_definitions": GATE_NAMES,
             "stage_gate_blueprints": STAGE_GATE_BLUEPRINTS,
+            "lifecycle_labels": LIFECYCLE_LABELS_VI,
+            "project_level_labels": PROJECT_LEVEL_LABELS_VI,
+            "member_role_labels": MEMBER_ROLE_LABELS_VI,
+            "budget_category_labels": BUDGET_CATEGORY_LABELS_VI,
+            "output_type_labels": OUTPUT_TYPE_LABELS_VI,
             "projects": [_serialize_project(conn, r, current_user) for r in rows],
         }
 
@@ -792,39 +910,742 @@ def create_app() -> FastAPI:
         current_user: Dict[str, Any] = Depends(get_current_user),
         conn: sqlite3.Connection = Depends(get_db),
     ):
-        prefix = "ECR-2026-" if req.project_type == "ECR_IMPROVEMENT" else "RD-2026-"
-        rows = conn.execute("SELECT project_id FROM rd_projects WHERE project_id LIKE ?", (f"{prefix}%",)).fetchall()
-        next_idx = len(rows) + 1
-        pid = f"{prefix}{next_idx:03d}"
-        while conn.execute("SELECT 1 FROM rd_projects WHERE project_id = ?", (pid,)).fetchone():
-            next_idx += 1
-            pid = f"{prefix}{next_idx:03d}"
+        yr = int(req.research_year)
+        prefix = f"ECR-{yr}-" if req.project_type == "ECR_IMPROVEMENT" else f"RD-{yr}-"
+        pid = next_numeric_id(conn, "rd_projects", "project_id", prefix, pad=3)
 
         init_gate = 1 if req.project_type == "ECR_IMPROVEMENT" else 0
-        default_sops = [
+        lv_val = (
+            "CAI_TIEN_ECR"
+            if req.project_type == "ECR_IMPROVEMENT" and req.project_level.value == "CAP_CONG_TY"
+            else req.project_level.value
+        )
+        default_sops = req.sops or [
             f"SOP-{pid}-01: Khảo sát thông số cơ sở & độ tương thích vật liệu",
             f"SOP-{pid}-02: Tối ưu công thức & kiểm tra độ lặp lại nội bộ",
             f"SOP-{pid}-03: Thẩm định hiệu năng & độ ổn định theo ISO 13485",
         ]
+        kpis = [k.strip() for k in (req.kpi_targets or []) if k.strip()] or [
+            "Đạt chỉ tiêu độ lặp lại CV <= 3%",
+            "Đạt độ ổn định tăng tốc 37°C",
+        ]
+        ts = now_iso()
         conn.execute(
-            "INSERT INTO rd_projects VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)",
+            """INSERT INTO rd_projects VALUES (
+                ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, NULL, ?, '', ?, ?
+            )""",
             (
                 pid,
                 req.title.strip(),
                 req.product_line.strip(),
                 req.project_type,
+                lv_val,
+                yr,
                 current_user["user_id"],
                 init_gate,
                 req.objective_summary.strip(),
-                json.dumps(req.kpi_targets or ["Đạt chỉ tiêu độ lặp lại CV <= 3%", "Đạt độ ổn định tăng tốc 37°C"], ensure_ascii=False),
+                json.dumps(kpis, ensure_ascii=False),
                 json.dumps(default_sops, ensure_ascii=False),
                 req.nas_folder_id.strip().upper(),
-                now_iso(),
+                req.start_date,
+                req.end_date,
+                round(float(req.approved_budget_vnd), 2),
+                ts,
+                ts,
             ),
+        )
+
+        # Tự động liên kết Chủ nhiệm đề tài (100% đóng góp ban đầu), mốc tiến độ khởi tạo & dòng dự toán gốc
+        mem_id = next_numeric_id(conn, "rd_project_members", "member_record_id", "MEM-", pad=4)
+        conn.execute(
+            "INSERT INTO rd_project_members VALUES (?, ?, ?, 'CHU_NHIEM', ?, 100.0, ?)",
+            (mem_id, pid, current_user["user_id"], "Chủ nhiệm đề tài — Phụ trách thuyết minh, điều phối thực nghiệm & nghiệm thu", ts),
+        )
+        ms_id = next_numeric_id(conn, "rd_project_milestones", "milestone_id", "MS-", pad=4)
+        conn.execute(
+            "INSERT INTO rd_project_milestones VALUES (?, ?, ?, ?, ?, 'PENDING', 0, '', ?)",
+            (ms_id, pid, "Hoàn thành thuyết minh đề cương & khảo sát thực nghiệm giai đoạn đầu", max(1, init_gate), req.end_date, ts),
+        )
+        if float(req.approved_budget_vnd) > 0:
+            bdg_id = next_numeric_id(conn, "rd_budget_items", "budget_id", "BDG-", pad=4)
+            conn.execute(
+                "INSERT INTO rd_budget_items VALUES (?, ?, 'HOA_CHAT_VAT_TU', ?, ?, 0.0, ?)",
+                (bdg_id, pid, "Dự toán hóa chất, enzyme và vật tư tiêu hao thực nghiệm", round(float(req.approved_budget_vnd), 2), ts),
+            )
+        hist_id = next_numeric_id(conn, "rd_lifecycle_history", "history_id", "LCH-", pad=4)
+        conn.execute(
+            "INSERT INTO rd_lifecycle_history VALUES (?, ?, ?, 'NEW', 'DRAFT', 'Khởi tạo hồ sơ nháp đề tài NCKH.', ?)",
+            (hist_id, pid, current_user["user_id"], ts),
         )
         conn.commit()
         new_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
-        return {"message": f"Đã khởi tạo hồ sơ dự án {pid} thành công!", "project": _serialize_project(conn, new_row, current_user)}
+        return {
+            "message": f"Đã khởi tạo hồ sơ đề tài {pid} ở trạng thái Nháp (DRAFT) thành công!",
+            "project": _serialize_project(conn, new_row, current_user),
+        }
+
+    @app.put("/api/projects/{project_id}")
+    def update_rd_project(
+        project_id: str,
+        req: UpdateRDProjectRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        try:
+            assert_can_manage_structure(conn, p_dict, current_user, "cập nhật thông tin đề tài")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        ext_d = (p_dict.get("extended_end_date") or "").strip()
+        if ext_d and dt.date.fromisoformat(ext_d) < dt.date.fromisoformat(req.end_date):
+            raise HTTPException(status_code=400, detail="Ngày kết thúc gốc không được vượt quá Ngày gia hạn hiện có.")
+        eff_end = ext_d if ext_d else req.end_date
+        ms_rows = conn.execute("SELECT title, due_date FROM rd_project_milestones WHERE project_id = ?", (pid,)).fetchall()
+        for ms in ms_rows:
+            if ms["due_date"] < req.start_date or ms["due_date"] > eff_end:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Không thể thu hẹp thời gian đề tài vì mốc tiến độ '{ms['title']}' ({ms['due_date']}) sẽ nằm ngoài khoảng [{req.start_date} .. {eff_end}]!",
+                )
+
+        sums = conn.execute(
+            "SELECT COALESCE(SUM(allocated_vnd), 0) AS alloc, COALESCE(SUM(spent_vnd), 0) AS spent FROM rd_budget_items WHERE project_id = ?",
+            (pid,),
+        ).fetchone()
+        if float(req.approved_budget_vnd) + 0.01 < float(sums["spent"]):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Dự toán đề tài ({req.approved_budget_vnd:,.0f} VNĐ) không được nhỏ hơn tổng kinh phí đã giải ngân thực tế ({sums['spent']:,.0f} VNĐ)!",
+            )
+
+        kpis = [k.strip() for k in (req.kpi_targets or []) if k.strip()] or json.loads(p_dict.get("kpi_targets_json") or "[]")
+        sops = [s.strip() for s in (req.sops or []) if s.strip()] or json.loads(p_dict.get("sops_json") or "[]")
+        lv_val = req.project_level.value if req.project_level else p_dict.get("project_level", "CAP_CONG_TY")
+        yr_val = int(req.research_year) if req.research_year else int(p_dict.get("research_year", 2026))
+        ts = now_iso()
+
+        conn.execute(
+            """UPDATE rd_projects
+               SET title = ?, product_line = ?, project_level = ?, research_year = ?,
+                   objective_summary = ?, kpi_targets_json = ?, sops_json = ?, nas_folder_id = ?,
+                   start_date = ?, end_date = ?, approved_budget_vnd = ?, updated_at = ?
+               WHERE project_id = ?""",
+            (
+                req.title.strip(),
+                req.product_line.strip(),
+                lv_val,
+                yr_val,
+                req.objective_summary.strip(),
+                json.dumps(kpis, ensure_ascii=False),
+                json.dumps(sops, ensure_ascii=False),
+                req.nas_folder_id.strip().upper(),
+                req.start_date,
+                req.end_date,
+                round(float(req.approved_budget_vnd), 2),
+                ts,
+                pid,
+            ),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": f"Đã cập nhật thông tin đề tài {pid} thành công!", "project": _serialize_project(conn, updated, current_user)}
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_draft_rd_project(
+        project_id: str,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        if p_dict.get("lifecycle_state") != "DRAFT":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Chỉ được phép xóa đề tài đang ở trạng thái Nháp (DRAFT). Đề tài {pid} hiện ở trạng thái '{p_dict.get('lifecycle_state')}'!",
+            )
+        rel = get_user_project_relation(conn, p_dict, current_user)
+        if not (rel["is_pi"] or rel["is_council_approver"]):
+            raise HTTPException(status_code=403, detail="CHẶN PHÂN QUYỀN (RBAC): Chỉ Chủ nhiệm đề tài hoặc Trưởng phòng R&D mới được xóa bản nháp đề tài.")
+
+        for child_tbl in (
+            "rd_project_members",
+            "rd_project_milestones",
+            "rd_budget_items",
+            "rd_scientific_outputs",
+            "rd_lifecycle_history",
+            "rd_experiment_logs",
+            "rd_project_artifacts",
+            "rd_coauthor_sessions",
+        ):
+            conn.execute(f"DELETE FROM {child_tbl} WHERE project_id = ?", (pid,))
+        conn.execute("DELETE FROM rd_projects WHERE project_id = ?", (pid,))
+        conn.commit()
+        return {"message": f"Đã xóa hoàn toàn hồ sơ nháp {pid}.", "deleted_project_id": pid}
+
+    @app.post("/api/projects/{project_id}/lifecycle")
+    def transition_project_lifecycle(
+        project_id: str,
+        req: ProjectLifecycleTransitionRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        try:
+            res = execute_lifecycle_transition(
+                conn=conn,
+                project_row=dict(p_row),
+                actor=current_user,
+                target_state=req.target_state.value,
+                comment=req.comment,
+                extended_end_date=req.extended_end_date,
+            )
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã chuyển trạng thái đề tài {pid} sang '{res['to_state_label']}' ({res['to_state']})!",
+            "transition": res,
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    # -------------------------------------------------------------------------
+    # 4-WAY RELATIONAL CRUD: MEMBERS, MILESTONES, BUDGET ITEMS & SCIENTIFIC OUTPUTS
+    # -------------------------------------------------------------------------
+    @app.post("/api/projects/{project_id}/members")
+    def add_or_update_project_member(
+        project_id: str,
+        req: UpsertProjectMemberRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        try:
+            assert_can_manage_structure(conn, p_dict, current_user, "quản lý nhân sự tham gia đề tài")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        target_uid = req.user_id.strip().upper()
+        u_exists = conn.execute("SELECT full_name FROM users WHERE user_id = ?", (target_uid,)).fetchone()
+        if not u_exists:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy mã nhân sự {target_uid} trong danh bạ.")
+        if target_uid == p_dict["lead_user_id"] and req.member_role != "CHU_NHIEM":
+            raise HTTPException(status_code=400, detail="Nhân sự là Chủ nhiệm đề tài chính phải giữ vai trò 'CHU_NHIEM'.")
+        if target_uid != p_dict["lead_user_id"] and req.member_role == "CHU_NHIEM":
+            raise HTTPException(status_code=400, detail=f"Đề tài đã có Chủ nhiệm là {p_dict['lead_user_id']}, vui lòng chọn vai trò thành viên khác.")
+
+        other_sum = conn.execute(
+            "SELECT COALESCE(SUM(contribution_pct), 0) FROM rd_project_members WHERE project_id = ? AND user_id != ?",
+            (pid, target_uid),
+        ).fetchone()[0]
+        new_total = round(float(other_sum) + float(req.contribution_pct), 2)
+        if new_total > 100.01:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Ràng buộc nhân sự: Tổng tỷ lệ đóng góp vượt quá 100% ({new_total}%). Phần còn lại tối đa có thể phân bổ là {round(100.0 - float(other_sum), 2)}%!",
+            )
+
+        existing = conn.execute(
+            "SELECT member_record_id FROM rd_project_members WHERE project_id = ? AND user_id = ?",
+            (pid, target_uid),
+        ).fetchone()
+        ts = now_iso()
+        if existing:
+            conn.execute(
+                "UPDATE rd_project_members SET member_role = ?, task_assignment = ?, contribution_pct = ? WHERE member_record_id = ?",
+                (req.member_role, req.task_assignment.strip(), round(float(req.contribution_pct), 2), existing["member_record_id"]),
+            )
+            action_verb = "cập nhật"
+        else:
+            mem_id = next_numeric_id(conn, "rd_project_members", "member_record_id", "MEM-", pad=4)
+            conn.execute(
+                "INSERT INTO rd_project_members VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (mem_id, pid, target_uid, req.member_role, req.task_assignment.strip(), round(float(req.contribution_pct), 2), ts),
+            )
+            action_verb = "thêm"
+
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã {action_verb} thành viên {u_exists['full_name']} ({req.contribution_pct}%) — Tổng đóng góp hiện tại: {new_total}%.",
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.delete("/api/projects/{project_id}/members/{member_record_id}")
+    def remove_project_member(
+        project_id: str,
+        member_record_id: str,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        try:
+            assert_can_manage_structure(conn, p_dict, current_user, "xóa thành viên đề tài")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        m_row = conn.execute(
+            "SELECT * FROM rd_project_members WHERE member_record_id = ? AND project_id = ?",
+            (member_record_id.strip().upper(), pid),
+        ).fetchone()
+        if not m_row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi thành viên.")
+        if m_row["user_id"] == p_dict["lead_user_id"]:
+            raise HTTPException(status_code=400, detail="Không thể xóa Chủ nhiệm đề tài khỏi danh sách thực hiện!")
+
+        conn.execute("DELETE FROM rd_project_members WHERE member_record_id = ?", (m_row["member_record_id"],))
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (now_iso(), pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": "Đã xóa thành viên khỏi đề tài.", "project": _serialize_project(conn, updated, current_user)}
+
+    @app.post("/api/projects/{project_id}/milestones")
+    def create_project_milestone(
+        project_id: str,
+        req: UpsertProjectMilestoneRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        try:
+            assert_can_contribute_execution(conn, p_dict, current_user, "thêm mốc tiến độ đề tài")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        eff_end = get_effective_end_date(p_dict)
+        if req.due_date < p_dict["start_date"] or req.due_date > eff_end:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Ràng buộc thời gian không hợp lệ: Hạn mốc tiến độ ({req.due_date}) phải nằm trong thời hạn thực hiện đề tài [{p_dict['start_date']} .. {eff_end}]!",
+            )
+
+        prog = 100 if req.status == "COMPLETED" else int(req.progress_pct)
+        status_val = "COMPLETED" if prog == 100 else ("IN_PROGRESS" if prog > 0 and req.status == "PENDING" else req.status)
+        ms_id = next_numeric_id(conn, "rd_project_milestones", "milestone_id", "MS-", pad=4)
+        ts = now_iso()
+        conn.execute(
+            "INSERT INTO rd_project_milestones VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (ms_id, pid, req.title.strip(), int(req.gate_number), req.due_date, status_val, prog, req.report_note.strip(), ts),
+        )
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": f"Đã thêm mốc tiến độ {ms_id}!", "project": _serialize_project(conn, updated, current_user)}
+
+    @app.put("/api/projects/{project_id}/milestones/{milestone_id}")
+    def update_project_milestone(
+        project_id: str,
+        milestone_id: str,
+        req: UpsertProjectMilestoneRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        try:
+            assert_can_contribute_execution(conn, p_dict, current_user, "cập nhật tiến độ mốc nghiên cứu")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        ms_row = conn.execute(
+            "SELECT * FROM rd_project_milestones WHERE milestone_id = ? AND project_id = ?",
+            (milestone_id.strip().upper(), pid),
+        ).fetchone()
+        if not ms_row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy mốc tiến độ.")
+
+        eff_end = get_effective_end_date(p_dict)
+        if req.due_date < p_dict["start_date"] or req.due_date > eff_end:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Ràng buộc thời gian không hợp lệ: Hạn mốc tiến độ ({req.due_date}) phải nằm trong [{p_dict['start_date']} .. {eff_end}]!",
+            )
+
+        prog = 100 if req.status == "COMPLETED" else int(req.progress_pct)
+        status_val = "COMPLETED" if prog == 100 else ("IN_PROGRESS" if prog > 0 and req.status == "PENDING" else req.status)
+        ts = now_iso()
+        conn.execute(
+            """UPDATE rd_project_milestones
+               SET title = ?, gate_number = ?, due_date = ?, status = ?, progress_pct = ?, report_note = ?, updated_at = ?
+               WHERE milestone_id = ?""",
+            (req.title.strip(), int(req.gate_number), req.due_date, status_val, prog, req.report_note.strip(), ts, ms_row["milestone_id"]),
+        )
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": f"Đã cập nhật mốc tiến độ {ms_row['milestone_id']} ({prog}%)!", "project": _serialize_project(conn, updated, current_user)}
+
+    @app.delete("/api/projects/{project_id}/milestones/{milestone_id}")
+    def delete_project_milestone(
+        project_id: str,
+        milestone_id: str,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        try:
+            assert_can_manage_structure(conn, dict(p_row), current_user, "xóa mốc tiến độ")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        cur = conn.execute(
+            "DELETE FROM rd_project_milestones WHERE milestone_id = ? AND project_id = ?",
+            (milestone_id.strip().upper(), pid),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Không tìm thấy mốc tiến độ cần xóa.")
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (now_iso(), pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": "Đã xóa mốc tiến độ.", "project": _serialize_project(conn, updated, current_user)}
+
+    @app.post("/api/projects/{project_id}/budget-items")
+    def create_project_budget_item(
+        project_id: str,
+        req: UpsertBudgetItemRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        try:
+            assert_can_manage_structure(conn, p_dict, current_user, "thêm hạng mục dự toán kinh phí")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        approved_cap = float(p_dict.get("approved_budget_vnd") or 0.0)
+        sums = conn.execute(
+            "SELECT COALESCE(SUM(allocated_vnd), 0) AS alloc, COALESCE(SUM(spent_vnd), 0) AS spent FROM rd_budget_items WHERE project_id = ?",
+            (pid,),
+        ).fetchone()
+        new_alloc = float(sums["alloc"]) + float(req.allocated_vnd)
+        new_spent = float(sums["spent"]) + float(req.spent_vnd)
+        if new_alloc > approved_cap + 1.0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Ràng buộc kinh phí: Tổng dự toán phân bổ ({new_alloc:,.0f} VNĐ) vượt quá Tổng dự toán đề tài ({approved_cap:,.0f} VNĐ)!",
+            )
+        if new_spent > approved_cap + 1.0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"CHẶN VƯỢT TRẦN KINH PHÍ: Tổng chi tiêu giải ngân thực tế ({new_spent:,.0f} VNĐ) vượt quá Dự toán được duyệt ({approved_cap:,.0f} VNĐ)!",
+            )
+
+        bdg_id = next_numeric_id(conn, "rd_budget_items", "budget_id", "BDG-", pad=4)
+        ts = now_iso()
+        conn.execute(
+            "INSERT INTO rd_budget_items VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (bdg_id, pid, req.category, req.description.strip(), round(float(req.allocated_vnd), 2), round(float(req.spent_vnd), 2), ts),
+        )
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": f"Đã thêm hạng mục kinh phí {bdg_id}!", "project": _serialize_project(conn, updated, current_user)}
+
+    @app.put("/api/projects/{project_id}/budget-items/{budget_id}")
+    def update_project_budget_item(
+        project_id: str,
+        budget_id: str,
+        req: UpsertBudgetItemRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        b_row = conn.execute(
+            "SELECT * FROM rd_budget_items WHERE budget_id = ? AND project_id = ?",
+            (budget_id.strip().upper(), pid),
+        ).fetchone()
+        if not b_row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hạng mục kinh phí.")
+
+        try:
+            if abs(float(req.allocated_vnd) - float(b_row["allocated_vnd"])) > 0.01:
+                assert_can_manage_structure(conn, p_dict, current_user, "điều chỉnh phân bổ dự toán")
+            else:
+                assert_can_contribute_execution(conn, p_dict, current_user, "cập nhật chi tiêu giải ngân")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        approved_cap = float(p_dict.get("approved_budget_vnd") or 0.0)
+        sums = conn.execute(
+            "SELECT COALESCE(SUM(allocated_vnd), 0) AS alloc, COALESCE(SUM(spent_vnd), 0) AS spent FROM rd_budget_items WHERE project_id = ? AND budget_id != ?",
+            (pid, b_row["budget_id"]),
+        ).fetchone()
+        new_alloc = float(sums["alloc"]) + float(req.allocated_vnd)
+        new_spent = float(sums["spent"]) + float(req.spent_vnd)
+        if new_alloc > approved_cap + 1.0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Ràng buộc kinh phí: Tổng dự toán phân bổ ({new_alloc:,.0f} VNĐ) vượt quá Tổng dự toán đề tài ({approved_cap:,.0f} VNĐ)!",
+            )
+        if new_spent > approved_cap + 1.0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"CHẶN VƯỢT TRẦN KINH PHÍ: Tổng giải ngân thực tế ({new_spent:,.0f} VNĐ) không được vượt Dự toán được duyệt ({approved_cap:,.0f} VNĐ)!",
+            )
+
+        ts = now_iso()
+        conn.execute(
+            """UPDATE rd_budget_items
+               SET category = ?, description = ?, allocated_vnd = ?, spent_vnd = ?, updated_at = ?
+               WHERE budget_id = ?""",
+            (req.category, req.description.strip(), round(float(req.allocated_vnd), 2), round(float(req.spent_vnd), 2), ts, b_row["budget_id"]),
+        )
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        warn_suffix = " (⚠️ Cảnh báo: Tổng giải ngân đã vượt ngưỡng 85% dự toán!)" if (approved_cap > 0 and new_spent / approved_cap >= 0.85) else ""
+        return {
+            "message": f"Đã cập nhật hạng mục kinh phí {b_row['budget_id']}{warn_suffix}",
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.delete("/api/projects/{project_id}/budget-items/{budget_id}")
+    def delete_project_budget_item(
+        project_id: str,
+        budget_id: str,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        try:
+            assert_can_manage_structure(conn, dict(p_row), current_user, "xóa hạng mục dự toán")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        cur = conn.execute(
+            "DELETE FROM rd_budget_items WHERE budget_id = ? AND project_id = ?",
+            (budget_id.strip().upper(), pid),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hạng mục kinh phí.")
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (now_iso(), pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": "Đã xóa hạng mục dự toán.", "project": _serialize_project(conn, updated, current_user)}
+
+    @app.post("/api/projects/{project_id}/outputs")
+    def add_scientific_output(
+        project_id: str,
+        req: CreateScientificOutputRequest,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        try:
+            assert_can_contribute_execution(conn, p_dict, current_user, "khai báo sản phẩm khoa học / báo cáo nghiệm thu")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        if req.published_date < p_dict["start_date"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Ngày công bố / ban hành sản phẩm ({req.published_date}) không được trước Ngày bắt đầu đề tài ({p_dict['start_date']})!",
+            )
+
+        out_id = next_numeric_id(conn, "rd_scientific_outputs", "output_id", "OUT-", pad=4)
+        ts = now_iso()
+        conn.execute(
+            "INSERT INTO rd_scientific_outputs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                out_id,
+                pid,
+                req.output_type,
+                req.title.strip(),
+                req.journal_or_code.strip(),
+                req.published_date,
+                req.evidence_ref.strip() or f"NAS://{pid}/Outputs/{out_id}",
+                current_user["user_id"],
+                ts,
+            ),
+        )
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": f"Đã ghi nhận sản phẩm khoa học {out_id}!", "project": _serialize_project(conn, updated, current_user)}
+
+    @app.post("/api/projects/{project_id}/outputs/upload")
+    async def upload_scientific_output_with_file(
+        project_id: str,
+        output_type: str = Form(default="BAO_CAO_NGHIEM_THU"),
+        title: str = Form(...),
+        journal_or_code: str = Form(...),
+        published_date: str = Form(...),
+        evidence_file: Optional[UploadFile] = File(default=None),
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        p_dict = dict(p_row)
+        try:
+            assert_can_contribute_execution(conn, p_dict, current_user, "tải lên sản phẩm khoa học & minh chứng nghiệm thu")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        try:
+            validated = CreateScientificOutputRequest(
+                output_type=output_type,
+                title=title,
+                journal_or_code=journal_or_code,
+                published_date=published_date,
+                evidence_ref="",
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
+        if validated.published_date < p_dict["start_date"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Ngày ban hành sản phẩm ({validated.published_date}) không được trước Ngày bắt đầu đề tài ({p_dict['start_date']})!",
+            )
+
+        saved_ref = f"NAS://{pid}/Outputs/{validated.journal_or_code}"
+        ts = now_iso()
+        if evidence_file and evidence_file.filename:
+            raw_bytes = await evidence_file.read()
+            if len(raw_bytes) > 15 * 1024 * 1024:
+                raise HTTPException(status_code=400, detail="Tệp minh chứng vượt quá dung lượng tối đa 15 MB.")
+            clean_base = re.sub(r"[^A-Za-z0-9._-]", "_", Path(evidence_file.filename).name)
+            saved_fname = f"OUTPUT_{pid}_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{clean_base}"
+            dest = get_artifacts_root() / saved_fname
+            dest.write_bytes(raw_bytes)
+            saved_ref = f"/api/artifacts/{saved_fname}"
+            conn.execute(
+                "INSERT INTO rd_project_artifacts VALUES (?, ?, ?, 'SCIENTIFIC_OUTPUT_FILE', ?, ?, ?, ?, ?)",
+                (
+                    f"ART-{uuid.uuid4().hex[:8].upper()}",
+                    pid,
+                    int(p_dict["current_gate"]),
+                    f"Minh chứng Sản phẩm KH&CN: {validated.title}",
+                    saved_fname,
+                    validated.journal_or_code,
+                    current_user["user_id"],
+                    ts,
+                ),
+            )
+
+        out_id = next_numeric_id(conn, "rd_scientific_outputs", "output_id", "OUT-", pad=4)
+        conn.execute(
+            "INSERT INTO rd_scientific_outputs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                out_id,
+                pid,
+                validated.output_type,
+                validated.title,
+                validated.journal_or_code,
+                validated.published_date,
+                saved_ref,
+                current_user["user_id"],
+                ts,
+            ),
+        )
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (ts, pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {
+            "message": f"Đã tải lên sản phẩm khoa học & minh chứng {out_id} thành công!",
+            "project": _serialize_project(conn, updated, current_user),
+        }
+
+    @app.delete("/api/projects/{project_id}/outputs/{output_id}")
+    def delete_scientific_output(
+        project_id: str,
+        output_id: str,
+        current_user: Dict[str, Any] = Depends(get_current_user),
+        conn: sqlite3.Connection = Depends(get_db),
+    ):
+        pid = project_id.strip().upper()
+        p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy đề tài {pid}.")
+        try:
+            assert_can_manage_structure(conn, dict(p_row), current_user, "xóa sản phẩm khoa học")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        cur = conn.execute(
+            "DELETE FROM rd_scientific_outputs WHERE output_id = ? AND project_id = ?",
+            (output_id.strip().upper(), pid),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm khoa học.")
+        conn.execute("UPDATE rd_projects SET updated_at = ? WHERE project_id = ?", (now_iso(), pid))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
+        return {"message": "Đã xóa bản ghi sản phẩm khoa học.", "project": _serialize_project(conn, updated, current_user)}
 
     @app.post("/api/projects/{project_id}/logs")
     def add_project_experiment_log(
@@ -837,12 +1658,14 @@ def create_app() -> FastAPI:
         p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
         if not p_row:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        try:
+            assert_can_contribute_execution(conn, dict(p_row), current_user, "ghi nhật ký thực nghiệm")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
 
-        cnt = conn.execute("SELECT COUNT(*) FROM rd_experiment_logs").fetchone()[0] + 1
-        log_id = f"LOG-{cnt:04d}"
-        while conn.execute("SELECT 1 FROM rd_experiment_logs WHERE log_id = ?", (log_id,)).fetchone():
-            cnt += 1
-            log_id = f"LOG-{cnt:04d}"
+        log_id = next_numeric_id(conn, "rd_experiment_logs", "log_id", "LOG-", pad=4)
 
         ts = now_iso()
         conn.execute(
@@ -885,6 +1708,12 @@ def create_app() -> FastAPI:
         p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
         if not p_row:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        try:
+            assert_can_contribute_execution(conn, dict(p_row), current_user, "trình mở khóa cổng Stage-Gate")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
         cur_g = int(p_row["current_gate"])
         if cur_g >= 5:
             raise HTTPException(status_code=400, detail="Dự án đã hoàn tất Gate 5 (Thương mại hóa).")
@@ -896,9 +1725,7 @@ def create_app() -> FastAPI:
             f"từ Gate {cur_g} sang Gate {next_g}. Kết quả đạt được & chỉ tiêu định lượng: {req.achievement_summary.strip()}"
         )
 
-        max_row = conn.execute("SELECT ticket_id FROM tickets ORDER BY ticket_id DESC LIMIT 1").fetchone()
-        next_num = int(max_row["ticket_id"].split("-")[1]) + 1 if (max_row and max_row["ticket_id"].startswith("TCK-")) else 1
-        ticket_id = f"TCK-{next_num:04d}"
+        ticket_id = next_numeric_id(conn, "tickets", "ticket_id", "TCK-", pad=4)
         ts = now_iso()
         fp = normalize_ticket_fingerprint(current_user["user_id"], title, desc)
 
@@ -950,8 +1777,11 @@ def create_app() -> FastAPI:
         conn: sqlite3.Connection = Depends(get_db),
     ):
         raw = await fm01_file.read()
-        parsed = parse_uploaded_fm01_xlsx(raw)
-        req_obj = CreateRDProjectRequest(**parsed)
+        try:
+            parsed = parse_uploaded_fm01_xlsx(raw)
+            req_obj = CreateRDProjectRequest(**parsed)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
         return create_rd_project(req_obj, current_user=current_user, conn=conn)
 
     @app.post("/api/projects/{project_id}/ai-gate0-feasibility")
@@ -1089,6 +1919,12 @@ def create_app() -> FastAPI:
         p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
         if not p_row:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        try:
+            assert_can_contribute_execution(conn, dict(p_row), current_user, "tải lên số liệu thực nghiệm")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
         cur_g = int(p_row["current_gate"])
         gate_no = int(gate_override) if gate_override is not None else cur_g
         if gate_no > cur_g:
@@ -1133,11 +1969,7 @@ def create_app() -> FastAPI:
                 (f"ART-{uuid.uuid4().hex[:8].upper()}", pid, gate_no, f"Biểu đồ Thống kê QC tự động: {batch_title}", res["saved_chart_file"], res["metrics_short"], current_user["user_id"], ts),
             )
 
-        cnt = conn.execute("SELECT COUNT(*) FROM rd_experiment_logs").fetchone()[0] + 1
-        log_id = f"LOG-{cnt:04d}"
-        while conn.execute("SELECT 1 FROM rd_experiment_logs WHERE log_id = ?", (log_id,)).fetchone():
-            cnt += 1
-            log_id = f"LOG-{cnt:04d}"
+        log_id = next_numeric_id(conn, "rd_experiment_logs", "log_id", "LOG-", pad=4)
 
         conn.execute(
             "INSERT INTO rd_experiment_logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1284,6 +2116,12 @@ def create_app() -> FastAPI:
         p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
         if not p_row:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        try:
+            assert_can_contribute_execution(conn, dict(p_row), current_user, "tải lên số liệu thực nghiệm")
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe))
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
         cur_g = int(p_row["current_gate"])
         if int(gate_number) > cur_g:
             raise HTTPException(
@@ -1458,6 +2296,10 @@ def create_app() -> FastAPI:
         p_row = conn.execute("SELECT * FROM rd_projects WHERE project_id = ?", (pid,)).fetchone()
         if not p_row:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {pid}.")
+        try:
+            assert_project_not_locked(dict(p_row), "lưu chỉnh sửa bản thảo tài liệu")
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
         if int(gate_number) > int(p_row["current_gate"]):
             raise HTTPException(status_code=400, detail=f"Cổng Gate {gate_number} đang khóa!")
 
